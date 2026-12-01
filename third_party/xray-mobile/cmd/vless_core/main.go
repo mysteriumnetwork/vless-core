@@ -33,6 +33,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/windows"
 
@@ -64,6 +65,10 @@ const (
 
 	probeDomain    = "cloudflare.com"
 	probeTimeoutMs = 8000
+
+	// By the time the adapter is asked, Xray has already answered the same
+	// name, so this only has to cover the path to it.
+	adapterProbeTimeout = 5 * time.Second
 )
 
 func main() {
@@ -190,6 +195,15 @@ func (engine) Start(ctx context.Context, rawConfig string, onLost func(error)) (
 	// otherwise be reported as a healthy tunnel.
 	if err := XRay.ProbeContext(ctx, probeDomain, probeTimeoutMs); err != nil {
 		return err
+	}
+
+	// That one never left Xray. This one goes the way the user's traffic
+	// does: out of the system, into the adapter, through the bridge and back.
+	// Everything on that path is configured by this process, and an adapter
+	// configured wrongly swallows every packet while reporting nothing.
+	resolver := netip.AddrPortFrom(tunDNS[0], 53)
+	if err := XRay.ProbeResolver(ctx, resolver, probeDomain, adapterProbeTimeout); err != nil {
+		return fmt.Errorf("the tunnel adapter carries no traffic: %w", err)
 	}
 
 	// Last, and only for a tunnel that works and that nobody has called off.
