@@ -47,8 +47,9 @@ a packet tunnel at 50 MB. On iOS the bridge therefore keeps at most 128
 sessions, each with a 4 KB transfer buffer, and ends its oldest session to admit
 a new one; the app behind that connection reconnects, and the tunnel stays up.
 An iPhone holding 200 connections open stayed at 37.8 MB this way, against
-48.5 MB and rising without it. macOS has no such ceiling and keeps the bridge's
-defaults. The values and how they were measured are in
+48.5 MB and rising without it. macOS has no such ceiling and keeps a 64 KB buffer, on a
+stack large enough for Intel Macs, where the bridge's original stack size
+crashed the extension within a minute of browsing. The values and how they were measured are in
 `TunnelBridgeConfiguration.Limits`.
 
 IPv4 and IPv6 are both captured so neither leaks around the
