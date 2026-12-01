@@ -26,6 +26,14 @@ final class TunnelBridgeStackTests: XCTestCase {
         try isolated(#function) { try Self.carryTraffic(limits: .constrained) }
     }
 
+    /// What a browser does for a minute: wave after wave of connections, each
+    /// opened while the last ones are still closing.
+    func testMacOSLimitsSurviveChurn() throws {
+        try isolated(#function) {
+            try Self.carryTraffic(limits: .roomy, waves: 20, sessions: 40)
+        }
+    }
+
     // MARK: - Isolation
 
     private func isolated(_ function: String, body: () throws -> Void) throws {
@@ -53,7 +61,7 @@ final class TunnelBridgeStackTests: XCTestCase {
         let done = DispatchSemaphore(value: 0)
         process.terminationHandler = { _ in done.signal() }
         try process.run()
-        let timedOut = done.wait(timeout: .now() + 60) != .success
+        let timedOut = done.wait(timeout: .now() + 240) != .success
         if timedOut {
             Darwin.kill(process.processIdentifier, SIGKILL)
         }
@@ -76,7 +84,9 @@ final class TunnelBridgeStackTests: XCTestCase {
     private static let download = 48 * 1024
     private static let request = [UInt8]("GET / HTTP/1.1\r\nHost: example.test\r\n\r\n".utf8)
 
-    private static func carryTraffic(limits: Limits) throws {
+    private static func carryTraffic(limits: Limits, waves: Int = 1,
+                                     sessions: Int = sessions,
+                                     download: Int = download) throws {
         let socks = try FakeSocksServer(download: download)
         var fds: [Int32] = [-1, -1]
         guard socketpair(AF_UNIX, SOCK_DGRAM, 0, &fds) == 0 else {
@@ -110,14 +120,16 @@ final class TunnelBridgeStackTests: XCTestCase {
         }
 
         let client = TunClient(fd: fds[1])
-        let result = client.run(sessions: sessions, request: request, want: download,
-                                within: 30)
-        print("[bridge-stack] stack \(limits.taskStackSize) buffer \(limits.tcpBufferSize) "
-            + "cap \(limits.maxSessionCount): \(result.established) established, "
-            + "\(result.complete) complete, \(result.bytes) bytes down, "
-            + "socks saw \(socks.accepted) connection(s)")
-        XCTAssertEqual(result.established, sessions, "not every connection was accepted")
-        XCTAssertEqual(result.complete, sessions, "not every download arrived")
+        for wave in 0..<waves {
+            let result = client.run(sessions: sessions, portBase: UInt16(20000 + wave * sessions),
+                                    request: request, want: download, within: 30)
+            print("[bridge-stack] stack \(limits.taskStackSize) buffer \(limits.tcpBufferSize) "
+                + "cap \(limits.maxSessionCount) wave \(wave + 1)/\(waves): "
+                + "\(result.established) established, \(result.complete) complete, "
+                + "\(result.bytes) bytes down, socks saw \(socks.accepted) connection(s)")
+            XCTAssertEqual(result.established, sessions, "not every connection was accepted")
+            XCTAssertEqual(result.complete, sessions, "not every download arrived")
+        }
     }
 }
 
@@ -146,10 +158,11 @@ private final class TunClient {
         var bytes = 0
     }
 
-    func run(sessions: Int, request: [UInt8], want: Int, within seconds: Double) -> Result {
+    func run(sessions: Int, portBase: UInt16 = 20000, request: [UInt8], want: Int,
+             within seconds: Double) -> Result {
         var flows: [UInt16: Flow] = [:]
         for index in 0..<sessions {
-            let port = UInt16(20000 + index)
+            let port = portBase + UInt16(index)
             let isn = UInt32.random(in: 1..<UInt32.max / 2)
             flows[port] = Flow(sent: isn + 1)
             write(segment(port: port, seq: isn, ack: 0, flags: 0x02, payload: []))
