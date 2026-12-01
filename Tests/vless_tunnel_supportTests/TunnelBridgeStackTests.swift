@@ -27,60 +27,20 @@ final class TunnelBridgeStackTests: XCTestCase {
     }
 
     /// What a browser does for a minute: wave after wave of connections, each
-    /// opened while the last ones are still closing.
+    /// opened while the last ones are still closing. This is what crashed an
+    /// Intel Mac within seconds with the limits that shipped first.
     func testMacOSLimitsSurviveChurn() throws {
         try isolated(#function) {
             try Self.carryTraffic(limits: .roomy, waves: 20, sessions: 40)
         }
     }
 
+    func testIOSLimitsSurviveChurn() throws {
+        try isolated(#function) {
+            try Self.carryTraffic(limits: .constrained, waves: 20, sessions: 40)
+        }
+    }
 
-    // TEMPORARY: where the Intel overflow stops.
-    func testProbeHeadroom20480() throws {
-        try isolated(#function) {
-            try Self.carryTraffic(limits: Limits(tcpBufferSize: 65536, maxSessionCount: 512,
-                                                 stackHeadroom: 20480), waves: 20, sessions: 40)
-        }
-    }
-    func testProbeHeadroom36864() throws {
-        try isolated(#function) {
-            try Self.carryTraffic(limits: Limits(tcpBufferSize: 65536, maxSessionCount: 512,
-                                                 stackHeadroom: 36864), waves: 20, sessions: 40)
-        }
-    }
-    func testProbeHeadroom53248() throws {
-        try isolated(#function) {
-            try Self.carryTraffic(limits: Limits(tcpBufferSize: 65536, maxSessionCount: 512,
-                                                 stackHeadroom: 53248), waves: 20, sessions: 40)
-        }
-    }
-    func testProbeHeadroom69632() throws {
-        try isolated(#function) {
-            try Self.carryTraffic(limits: Limits(tcpBufferSize: 65536, maxSessionCount: 512,
-                                                 stackHeadroom: 69632), waves: 20, sessions: 40)
-        }
-    }
-    func testProbeHeadroom102400() throws {
-        try isolated(#function) {
-            try Self.carryTraffic(limits: Limits(tcpBufferSize: 65536, maxSessionCount: 512,
-                                                 stackHeadroom: 102400), waves: 20, sessions: 40)
-        }
-    }
-    func testProbeHeadroom135168() throws {
-        try isolated(#function) {
-            try Self.carryTraffic(limits: Limits(tcpBufferSize: 65536, maxSessionCount: 512,
-                                                 stackHeadroom: 135168), waves: 20, sessions: 40)
-        }
-    }
-    func testProbeHeadroom200704() throws {
-        try isolated(#function) {
-            try Self.carryTraffic(limits: Limits(tcpBufferSize: 65536, maxSessionCount: 512,
-                                                 stackHeadroom: 200704), waves: 20, sessions: 40)
-        }
-    }
-    func testProbeIOSChurn() throws {
-        try isolated(#function) { try Self.carryTraffic(limits: .constrained, waves: 20, sessions: 40) }
-    }
 
     // MARK: - Isolation
 
@@ -119,7 +79,6 @@ final class TunnelBridgeStackTests: XCTestCase {
         let detail = log.split(separator: "\n").filter {
             $0.contains("[bridge-stack]") || $0.contains("error") || $0.contains("XCT")
         }.joined(separator: "\n")
-        print(detail)
         XCTAssertFalse(timedOut, "the bridge hung\n\(detail)")
         XCTAssertEqual(process.terminationReason, .exit,
                        "the bridge crashed (signal \(process.terminationStatus))\n\(detail)")

@@ -16,6 +16,12 @@ public enum TunnelBridgeConfiguration {
         public let tcpBufferSize: Int
         public let maxSessionCount: Int
         /// What a session's stack holds besides its buffer.
+        ///
+        /// On Intel Macs this has to exceed the buffer by a margin: the
+        /// compiler probes a large stack allocation page by page, and with
+        /// connections opening and closing quickly a session needs about
+        /// another buffer's worth of room. Measured with a 64 KB buffer: 52 KB
+        /// crashed, 68 KB did not. Apple silicon passed at every size tried.
         public let stackHeadroom: Int
 
         public init(tcpBufferSize: Int, maxSessionCount: Int, stackHeadroom: Int = 20480) {
@@ -44,8 +50,11 @@ public enum TunnelBridgeConfiguration {
         /// were still being set up.
         public static let constrained = Limits(tcpBufferSize: 4096, maxSessionCount: 128)
 
-        /// Where nothing ends the process for its size.
-        public static let roomy = Limits(tcpBufferSize: 65536, maxSessionCount: 512)
+        /// Where nothing ends the process for its size. The headroom is the
+        /// measured Intel minimum plus 16 KB; with 20 KB, the value this
+        /// replaces, an Intel Mac's tunnel died within a minute of browsing.
+        public static let roomy = Limits(
+            tcpBufferSize: 65536, maxSessionCount: 512, stackHeadroom: 86016)
 
         public static var platform: Limits {
             #if os(iOS)

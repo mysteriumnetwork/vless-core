@@ -266,11 +266,26 @@ final class TunnelBridgeConfigurationTests: XCTestCase {
     private typealias Limits = TunnelBridgeConfiguration.Limits
 
     /// The buffer is allocated on the session's stack, so a stack sized
-    /// separately from it is a stack overflow waiting for the next edit.
+    /// separately from it is a stack overflow waiting for the next edit. On
+    /// Intel the room beyond the buffer has to exceed the buffer itself:
+    /// TunnelBridgeStackTests measures that, this keeps it from being undone.
     func testTheStackAlwaysHoldsTheBuffer() {
         for limits in [Limits.constrained, Limits.roomy] {
-            XCTAssertEqual(limits.taskStackSize, 20480 + limits.tcpBufferSize)
+            XCTAssertEqual(limits.taskStackSize, limits.stackHeadroom + limits.tcpBufferSize)
+            XCTAssertGreaterThanOrEqual(limits.stackHeadroom, limits.tcpBufferSize + 16384)
         }
+    }
+
+    func testTheMacOSStackIsTheMeasuredOne() throws {
+        let yaml = TunnelBridgeConfiguration.yaml(
+            socksPort: 1,
+            credentials: try ProxyCredentials(username: "u", password: "p"),
+            mtu: 1500,
+            logPath: "/tmp/hev.log",
+            limits: .roomy
+        )
+        XCTAssertTrue(yaml.contains("task-stack-size: 151552"))
+        XCTAssertTrue(yaml.contains("tcp-buffer-size: 65536"))
     }
 
     func testCarriesTheLimitsItIsGiven() throws {
