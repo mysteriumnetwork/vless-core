@@ -71,6 +71,10 @@ type TunNetConfig struct {
 	DNS []netip.Addr
 	// ExitIP is the proxy endpoint, which must stay reachable off-tunnel.
 	ExitIP netip.Addr
+	// Routes is what is sent into the tunnel. Nil means everything: the
+	// default route as two halves, for both families. A test names something
+	// narrower, so that it does not take the machine's own traffic with it.
+	Routes []netip.Prefix
 	MTU    uint32
 	// OnLost is told when the adapter goes away under a configured tunnel,
 	// at most once. Nothing else would say so: the routes go with the
@@ -110,6 +114,33 @@ func ConfigureTun(cfg TunNetConfig) error {
 		}
 	}
 
+	families := []winipcfg.AddressFamily{windows.AF_INET}
+	if cfg.Address6.IsValid() {
+		families = append(families, windows.AF_INET6)
+	}
+
+	// The flush comes before the addresses, never after. Windows gives an
+	// address routes of its own the moment it is assigned -- the on-link
+	// subnet, the address itself, its broadcast -- and a flush that follows
+	// deletes them. The adapter is then left with an address that nothing can
+	// be delivered to: every packet goes in, no reply comes back, and the
+	// tunnel still reports connected. Whether they exist yet when the flush
+	// reads the table is a race, which is why this worked on one machine and
+	// not on the next. wireguard-windows uses this order for the same reason.
+	//
+	// Not SetRoutes, which flushes and adds in one call. Its flush reports the
+	// last delete failure even though it carried on, and a fresh adapter's
+	// auto-created routes are routinely gone between being enumerated and
+	// being deleted. That returned "Element not found" before a single route
+	// had been added.
+	for _, family := range families {
+		if err := luid.FlushRoutes(family); err != nil &&
+			!errors.Is(err, windows.ERROR_NOT_FOUND) {
+			unconfigureLocked(luid)
+			return fmt.Errorf("flush routes: %w", err)
+		}
+	}
+
 	addresses := []netip.Prefix{cfg.Address4}
 	if cfg.Address6.IsValid() {
 		addresses = append(addresses, cfg.Address6)
@@ -119,38 +150,23 @@ func ConfigureTun(cfg TunNetConfig) error {
 		return fmt.Errorf("set addresses: %w", err)
 	}
 
-	families := []winipcfg.AddressFamily{windows.AF_INET}
-	if cfg.Address6.IsValid() {
-		families = append(families, windows.AF_INET6)
+	routes := cfg.Routes
+	if routes == nil {
+		routes = defaultHalves
 	}
-
-	// Not SetRoutes, which flushes and adds in one call. Its flush reports the
-	// last delete failure even though it carried on, and a fresh adapter's
-	// auto-created routes -- link-local, multicast, the on-link subnet -- are
-	// routinely gone between being enumerated and being deleted. That returned
-	// "Element not found" before a single route had been added, which is
-	// exactly the failure this replaces.
-	for _, family := range families {
-		if err := luid.FlushRoutes(family); err != nil &&
-			!errors.Is(err, windows.ERROR_NOT_FOUND) {
-			unconfigureLocked(luid)
-			return fmt.Errorf("flush routes: %w", err)
-		}
-	}
-
-	for _, half := range defaultHalves {
-		if half.Addr().Is6() && !cfg.Address6.IsValid() {
+	for _, route := range routes {
+		if route.Addr().Is6() && !cfg.Address6.IsValid() {
 			continue
 		}
 		hop := netip.IPv4Unspecified()
-		if half.Addr().Is6() {
+		if route.Addr().Is6() {
 			hop = netip.IPv6Unspecified()
 		}
 		// Named individually: one prefix failing says which family and which
 		// half, where the batch call could only say that something did.
-		if err := luid.AddRoute(half, hop, 0); err != nil {
+		if err := luid.AddRoute(route, hop, 0); err != nil {
 			unconfigureLocked(luid)
-			return fmt.Errorf("add route %s: %w", half, err)
+			return fmt.Errorf("add route %s: %w", route, err)
 		}
 	}
 	for _, family := range families {

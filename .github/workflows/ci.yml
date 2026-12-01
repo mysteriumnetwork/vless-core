@@ -79,8 +79,25 @@ jobs:
           go-version-file: third_party/xray-mobile/go.mod
           cache-dependency-path: third_party/xray-mobile/go.sum
 
+      # The tests that create a real adapter need the driver the core ships
+      # with. Same version and hash as scripts/build_xray_windows.sh.
+      - name: Install wintun
+        shell: pwsh
+        run: |
+          $zip = "$env:RUNNER_TEMP\wintun.zip"
+          Invoke-WebRequest -Uri "https://www.wintun.net/builds/wintun-0.14.1.zip" -OutFile $zip
+          $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
+          if ($hash -ne "07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51") {
+            throw "wintun.zip does not match its pinned hash: $hash"
+          }
+          Expand-Archive -Path $zip -DestinationPath "$env:RUNNER_TEMP\wintun"
+          Copy-Item "$env:RUNNER_TEMP\wintun\wintun\bin\amd64\wintun.dll" "$env:SystemRoot\System32\wintun.dll"
+
       - name: Test
         working-directory: third_party/xray-mobile
+        env:
+          # An adapter that cannot be created here is a failure, not a skip.
+          VLESS_REQUIRE_WINTUN: "1"
         run: go test -v ./...
 
       - name: Build the core
