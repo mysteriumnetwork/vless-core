@@ -46,6 +46,11 @@ var (
 	}
 )
 
+func windowsBuild() string {
+	v := windows.RtlGetVersion()
+	return fmt.Sprintf("%d.%d.%d", v.MajorVersion, v.MinorVersion, v.BuildNumber)
+}
+
 func openAdapter(t *testing.T) (wgtun.Device, winipcfg.LUID) {
 	t.Helper()
 	requireElevated(t)
@@ -148,9 +153,8 @@ func startFarSide(dev wgtun.Device) *farSide {
 			if reply == nil {
 				continue
 			}
-			if _, err := dev.Write([][]byte{reply}, 0); err == nil {
-				far.answered.Add(1)
-			}
+			far.answered.Add(1)
+			_, _ = dev.Write([][]byte{reply}, 0)
 		}
 	}()
 	return far
@@ -275,15 +279,16 @@ func TestAConfiguredAdapterCarriesTrafficBothWays(t *testing.T) {
 		t.Fatalf("%v; the far side saw %d datagram(s) and answered %d\n%s",
 			err, far.seen.Load(), far.answered.Load(), describeRoutes(luid))
 	}
-	t.Logf("the far side saw %d datagram(s) and answered %d\n%s",
-		far.seen.Load(), far.answered.Load(), describeRoutes(luid))
+	t.Logf("windows %s: the far side saw %d datagram(s) and answered %d\n%s",
+		windowsBuild(), far.seen.Load(), far.answered.Load(), describeRoutes(luid))
 }
 
 // Why ConfigureTun flushes before it assigns the address, shown on the real
-// thing: do it the other way round, with the routes Windows adds already
-// there to be deleted, and the adapter is dead. That order shipped, and
-// worked or not depending on which of the two the machine got to first.
-func TestFlushingAfterTheAddressLeavesTheAdapterDead(t *testing.T) {
+// thing: do it the other way round, once the routes Windows adds for the
+// address are there to be deleted, and they are gone for good. That order
+// shipped, and left them or not depending on which of the two the machine got
+// to first.
+func TestFlushingAfterTheAddressDeletesItsRoutes(t *testing.T) {
 	dev, luid := openAdapter(t)
 	far := startFarSide(dev)
 
@@ -291,9 +296,12 @@ func TestFlushingAfterTheAddressLeavesTheAdapterDead(t *testing.T) {
 		t.Fatalf("set the address: %v", err)
 	}
 	own := netip.PrefixFrom(testTunAddress4.Addr(), 32)
-	if !waitForRoute(luid, own, 5*time.Second) {
-		t.Fatalf("Windows gave the address no route of its own, which is what this test is about\n%s",
-			describeRoutes(luid))
+	subnet := testTunAddress4.Masked()
+	for _, route := range []netip.Prefix{own, subnet} {
+		if !waitForRoute(luid, route, 5*time.Second) {
+			t.Fatalf("Windows gave the address no %s route, which is what this test is about\n%s",
+				route, describeRoutes(luid))
+		}
 	}
 	before := describeRoutes(luid)
 
@@ -307,14 +315,20 @@ func TestFlushingAfterTheAddressLeavesTheAdapterDead(t *testing.T) {
 	}
 
 	time.Sleep(time.Second)
-	if hasRoute(luid, own) {
-		t.Fatalf("Windows put the address's route back after the flush, so the order no longer matters here\nbefore the flush, %s\nafter, %s",
-			before, describeRoutes(luid))
+	for _, route := range []netip.Prefix{own, subnet} {
+		if hasRoute(luid, route) {
+			t.Fatalf("Windows put %s back after the flush, so the order no longer matters here\nbefore the flush, %s\nafter, %s",
+				route, before, describeRoutes(luid))
+		}
 	}
-	if err := roundTrip(3 * time.Second); err == nil {
-		t.Fatalf("a reply was delivered to an adapter with no route for its own address\nbefore the flush, %s\nafter, %s",
-			before, describeRoutes(luid))
+
+	// Recorded, not asserted. Whether an adapter in this state still carries
+	// traffic has not been the same on every Windows this was tried on, and
+	// the tunnel does not rely on either answer: it keeps the routes.
+	delivery := "a reply still got through"
+	if err := roundTrip(3 * time.Second); err != nil {
+		delivery = err.Error()
 	}
-	t.Logf("dead as expected: the far side saw %d datagram(s) and answered %d, and none arrived\nbefore the flush, %s\nafter, %s",
-		far.seen.Load(), far.answered.Load(), before, describeRoutes(luid))
+	t.Logf("windows %s, adapter without its address routes: %s (far side saw %d, answered %d)\nbefore the flush, %s\nafter, %s",
+		windowsBuild(), delivery, far.seen.Load(), far.answered.Load(), before, describeRoutes(luid))
 }
