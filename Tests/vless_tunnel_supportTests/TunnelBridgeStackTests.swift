@@ -34,6 +34,54 @@ final class TunnelBridgeStackTests: XCTestCase {
         }
     }
 
+
+    // TEMPORARY: where the Intel overflow stops.
+    func testProbeHeadroom20480() throws {
+        try isolated(#function) {
+            try Self.carryTraffic(limits: Limits(tcpBufferSize: 65536, maxSessionCount: 512,
+                                                 stackHeadroom: 20480), waves: 20, sessions: 40)
+        }
+    }
+    func testProbeHeadroom36864() throws {
+        try isolated(#function) {
+            try Self.carryTraffic(limits: Limits(tcpBufferSize: 65536, maxSessionCount: 512,
+                                                 stackHeadroom: 36864), waves: 20, sessions: 40)
+        }
+    }
+    func testProbeHeadroom53248() throws {
+        try isolated(#function) {
+            try Self.carryTraffic(limits: Limits(tcpBufferSize: 65536, maxSessionCount: 512,
+                                                 stackHeadroom: 53248), waves: 20, sessions: 40)
+        }
+    }
+    func testProbeHeadroom69632() throws {
+        try isolated(#function) {
+            try Self.carryTraffic(limits: Limits(tcpBufferSize: 65536, maxSessionCount: 512,
+                                                 stackHeadroom: 69632), waves: 20, sessions: 40)
+        }
+    }
+    func testProbeHeadroom102400() throws {
+        try isolated(#function) {
+            try Self.carryTraffic(limits: Limits(tcpBufferSize: 65536, maxSessionCount: 512,
+                                                 stackHeadroom: 102400), waves: 20, sessions: 40)
+        }
+    }
+    func testProbeHeadroom135168() throws {
+        try isolated(#function) {
+            try Self.carryTraffic(limits: Limits(tcpBufferSize: 65536, maxSessionCount: 512,
+                                                 stackHeadroom: 135168), waves: 20, sessions: 40)
+        }
+    }
+    func testProbeHeadroom200704() throws {
+        try isolated(#function) {
+            try Self.carryTraffic(limits: Limits(tcpBufferSize: 65536, maxSessionCount: 512,
+                                                 stackHeadroom: 200704), waves: 20, sessions: 40)
+        }
+    }
+    func testProbeIOSChurn() throws {
+        try isolated(#function) { try Self.carryTraffic(limits: .constrained, waves: 20, sessions: 40) }
+    }
+
     // MARK: - Isolation
 
     private func isolated(_ function: String, body: () throws -> Void) throws {

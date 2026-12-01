@@ -13,14 +13,19 @@ public enum TunnelBridgeConfiguration {
     /// only thing here that bounds the total. Restarting Xray does not: it
     /// leaves the connections it was carrying open.
     public struct Limits: Equatable, Sendable {
-        /// What a session's stack needs besides its buffer.
-        private static let stackOverhead = 20480
-
         public let tcpBufferSize: Int
         public let maxSessionCount: Int
+        /// What a session's stack holds besides its buffer.
+        public let stackHeadroom: Int
+
+        public init(tcpBufferSize: Int, maxSessionCount: Int, stackHeadroom: Int = 20480) {
+            self.tcpBufferSize = tcpBufferSize
+            self.maxSessionCount = maxSessionCount
+            self.stackHeadroom = stackHeadroom
+        }
 
         /// Derived, never set: the buffer is allocated on this stack.
-        public var taskStackSize: Int { Self.stackOverhead + tcpBufferSize }
+        public var taskStackSize: Int { stackHeadroom + tcpBufferSize }
 
         /// For iOS, which ends a packet tunnel at 50 MB.
         ///
