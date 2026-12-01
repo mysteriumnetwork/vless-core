@@ -122,11 +122,16 @@ func ConfigureTun(cfg TunNetConfig) error {
 	// The flush comes before the addresses, never after. Windows gives an
 	// address routes of its own the moment it is assigned -- the on-link
 	// subnet, the address itself, its broadcast -- and a flush that follows
-	// deletes them. The adapter is then left with an address that nothing can
-	// be delivered to: every packet goes in, no reply comes back, and the
-	// tunnel still reports connected. Whether they exist yet when the flush
-	// reads the table is a race, which is why this worked on one machine and
-	// not on the next. wireguard-windows uses this order for the same reason.
+	// deletes them for good. Whether they exist yet when the flush reads the
+	// table is a race, so the adapter came up with them on one machine and
+	// without them on the next.
+	//
+	// Measured on Windows Server 26100 and Windows 11 26200, an adapter
+	// without them still delivers. A machine on a later build that reported a
+	// tunnel carrying nothing was in exactly that state, and it is not known
+	// whether that was why. Either way the adapter should not be left unlike
+	// every other interface on the machine; wireguard-windows sets routes
+	// first and addresses second.
 	//
 	// Not SetRoutes, which flushes and adds in one call. Its flush reports the
 	// last delete failure even though it carried on, and a fresh adapter's
