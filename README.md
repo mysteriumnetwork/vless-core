@@ -1,14 +1,38 @@
 # vless-core
 
-The Apple packet-tunnel engine for VLESS: a trimmed [Xray-core][xray] and
-[hev-socks5-tunnel][hev], packaged as a SwiftPM library for iOS and macOS.
+The VLESS tunnel engine for every platform the Mysterium client runs on: a
+trimmed [Xray-core][xray] plus the per-platform plumbing that moves packets
+into it. One Go module, one Xray-core pin, built three ways.
 
-Consumed by a packet tunnel extension target. The Flutter plugin that drives it
-lives in [vless_dart][plugin]; this package deliberately knows nothing about
-Flutter, because an extension that links Flutter is killed by the iOS memory
-limit.
+The Flutter plugin that drives all of it is [vless_dart][plugin]. This
+repository deliberately knows nothing about Flutter: a packet tunnel extension
+that links Flutter is killed by the iOS memory limit, and on Android a second
+Go runtime beside WireGuard's will not link.
+
+## What it produces
+
+| | iOS / macOS | Android | Windows |
+| --- | --- | --- | --- |
+| **Minimum version** | iOS 15 / macOS 13 | API 26 | 10, amd64 |
+| **Artifact** | `XRay.xcframework` + Swift sources | `XRay.aar` | `vless_core.exe` + `wintun.dll` |
+| **Consumed as** | SwiftPM package | gomobile AAR, via Gradle | child process, fetched by CMake |
+| **Runs in** | a packet tunnel extension | the app process | a process of its own |
+| **Packet stack** | [hev-socks5-tunnel][hev] | tun2socks (gVisor) | tun2socks (gVisor) over wintun |
+| **Tunnel configured by** | `NEPacketTunnelProvider` | `VpnService.Builder` | `winipcfg`, by hand |
+
+Every platform speaks VLESS over **WebSocket + TLS** to the same server, over
+an authenticated loopback SOCKS5 inbound that Xray serves. Linux is not a
+target: the app builds for it as a CI check and ships nothing there.
+
+Windows is the odd one out in two ways. It runs out of process, because a Go
+panic or tun2socks reaching zap's `Fatal` calls `os.Exit`, which in-process
+would take the host app down with it. And nothing in Windows configures a
+tunnel for you, so addressing, routing and DNS are all explicit — see
+[The Windows core](#the-windows-core).
 
 ## Usage
+
+### Apple
 
 Add the package, then link **`vless-tunnel-support`** to the *extension* target
 only — never to the app. Subclass the provider:
@@ -23,7 +47,46 @@ Name that class as `NSExtensionPrincipalClass` in the extension's Info.plist,
 and give it the `packet-tunnel-provider` Network Extension entitlement (plus
 App Sandbox with network client and server on macOS).
 
-## How it works
+### Android and Windows
+
+Neither consumes this repository as source. Both fetch a published release
+asset, pinned by tag in [vless_dart][plugin]:
+
+| | pin | fetched by |
+| --- | --- | --- |
+| Android | `ext.xrayCoreTag` in `android/build.gradle` | Gradle, unpacked into a jar plus jniLibs |
+| Windows | `XRAY_CORE_TAG` in `windows/CMakeLists.txt` | CMake, with a SHA-256 per asset |
+
+The Windows assets are hashed because `vless_core.exe` is spawned by an app
+that runs as administrator, and a release asset can be replaced under an
+existing tag. A missing hash is a hard error rather than a silent fetch, so the
+pins cannot be left behind when the tag moves.
+
+## Releases
+
+Two tag namespaces, which is confusing until you know why:
+
+| tag | what it is | who reads it |
+| --- | --- | --- |
+| `xray-v26.3.27-N` | a build of the core; publishes all four assets | `build.gradle`, `CMakeLists.txt`, and the url inside `Package.swift` |
+| `1.4.3` | the SwiftPM package version | the app's Xcode projects |
+
+Pushing an `xray-v*` tag runs [release-core.yml](.github/workflows/release-core.yml),
+which builds Apple, Android and Windows and publishes them together — a release
+carrying only some would let the platforms drift onto different cores. The
+SemVer tag is cut afterwards, once `Package.swift` points at the new core.
+
+So a core change needs both: the `xray-v*` tag to produce the assets, then the
+pins bumped and a SemVer tag so Apple picks it up. A change that only moves
+`Package.swift` needs the SemVer tag alone. [CHANGELOG.md](CHANGELOG.md) tracks
+the SemVer side and names the core each version pins.
+
+## How it works: Apple
+
+What follows is the Apple data plane, which is the most involved of the three
+and lives here in full. Android's equivalent is `VpnService.Builder` plus
+tun2socks in-process, documented in [vless_dart][plugin]; Windows is
+[The Windows core](#the-windows-core) below.
 
 The app hands the extension an Xray JSON config. The provider picks a free
 loopback port, mints per-session SOCKS credentials, starts Xray, then starts
