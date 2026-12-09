@@ -141,7 +141,7 @@ func serve(t *testing.T, engine *fakeEngine) *session {
 		}
 	})
 
-	s.expect(wire.Fields{"event": "ready", "version": "test"})
+	s.expect(wire.Fields{"event": "ready", "status": "disconnected", "version": "test"})
 	return s
 }
 

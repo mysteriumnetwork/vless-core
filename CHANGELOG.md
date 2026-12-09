@@ -5,6 +5,19 @@ Each one names the `xray-v*` core release it pins; Android and Windows track
 that tag directly rather than this version. See **Releases** in the README for
 why there are two namespaces.
 
+## Unreleased
+
+Windows only; the Apple and Android cores are unchanged.
+
+* Windows: the core runs as a Windows service, `MysteriumVPNVless`, and the
+  plugin attaches to it over a named pipe instead of driving a child process
+  over stdin and stdout. The tunnel now outlives the app, as WireGuard's does:
+  a crash, Task Manager or a logoff no longer takes it down, and a restarted
+  app is greeted with the current status. A service stop or a shutdown still
+  takes it down, and a service with no tunnel and no client for 30 seconds
+  stops itself. Started by hand, the core keeps the stdin/stdout mode.
+* The greeting, `event=ready`, now carries the current `status`.
+
 ## 1.4.3 — 2026-12-01
 
 Core `xray-v26.3.27-10` on Apple, `-11` on Android and Windows.
