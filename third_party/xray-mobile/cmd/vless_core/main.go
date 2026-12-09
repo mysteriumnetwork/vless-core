@@ -2,19 +2,20 @@
 
 // Command vless_core hosts Xray and the tun bridge in a process of its own.
 //
-// The Flutter plugin spawns it and drives it over stdin/stdout with the line
-// protocol in internal/wire. A separate process rather than a DLL because a Go
-// panic, or tun2socks reaching zap's Fatal level, calls os.Exit — in-process
-// that would take the host app down with it.
+// A separate process rather than a DLL because a Go panic, or tun2socks
+// reaching zap's Fatal level, calls os.Exit — in-process that would take the
+// host app down with it.
 //
-// It inherits the host app's token, and creating the adapter and writing
-// routes need administrator rights, so the host has to be elevated — the
-// Mysterium runner links with requireAdministrator. A start refuses early and
-// says so when it is not.
+// It runs one of two ways, speaking the line protocol in internal/wire either
+// way:
 //
-// The plugin is expected to put this process in a job object with
-// JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, so an app crash cannot leave a
-// configured adapter behind.
+//   - As the Windows service the Flutter plugin registers, which is how the
+//     app runs it. The plugin attaches over a named pipe, and the tunnel
+//     belongs to the service, so it outlives the app. See service.go.
+//   - Started by hand, over stdin/stdout, with the tunnel taken down when
+//     stdin closes. It then inherits its parent's token, and creating the
+//     adapter and writing routes need administrator rights, so a start
+//     refuses early and says so when the parent is not elevated.
 //
 // The protocol itself, and the ordering of starts and stops, is
 // internal/control. This file is what a start and a stop do on Windows.
@@ -36,6 +37,7 @@ import (
 	"time"
 
 	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/svc"
 
 	XRay "github.com/mysteriumnetwork/vless-core/xray-mobile"
 	"github.com/mysteriumnetwork/vless-core/xray-mobile/internal/control"
@@ -72,10 +74,17 @@ const (
 )
 
 func main() {
-	// Before anything else: a previous run killed with the host app leaves its
-	// DNS policy behind, and that policy points the whole machine at a
-	// resolver that is no longer reachable.
+	// Before anything else: a previous run that was killed leaves its DNS
+	// policy behind, and that policy points the whole machine at a resolver
+	// that is no longer reachable.
 	XRay.ClearStaleDNSPolicy()
+
+	if isService, err := svc.IsWindowsService(); err == nil && isService {
+		if err := runService(); err != nil {
+			os.Exit(1)
+		}
+		return
+	}
 
 	// A closing console, a logoff and a shutdown arrive as SIGTERM, and
 	// Windows ends the process a few seconds later whatever it is doing.
@@ -83,8 +92,8 @@ func main() {
 	//
 	// Not to be leaned on for the last two. Windows stops sending them to a
 	// process once user32 is loaded into it, which a library can do without
-	// saying so. The plugin has a window and is told of a session ending
-	// through that; this covers the core when it is run by anything else.
+	// saying so. The service is told of a shutdown by the Service Control
+	// Manager instead; this covers the core when it is run by hand.
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
 	interrupt := make(chan struct{})
@@ -100,15 +109,19 @@ func main() {
 // engine is the tunnel on Windows: Xray, the bridge to a wintun adapter, the
 // interface configuration and the DNS policy, brought up in that order and
 // taken down in reverse.
-type engine struct{}
+type engine struct {
+	// Run by the Service Control Manager as LocalSystem, which has every
+	// right a start needs, so there is no parent's token to check.
+	elevated bool
+}
 
 func (engine) Version() string { return XRay.GetVersion() }
 
-func (engine) Start(ctx context.Context, rawConfig string, onLost func(error)) (err error) {
+func (e engine) Start(ctx context.Context, rawConfig string, onLost func(error)) (err error) {
 	// Checked up front so the failure names the cause. Without it the first
 	// symptom is ACCESS_DENIED from wintun's adapter creation, several steps
 	// further in and far less obviously about privileges.
-	if !windows.GetCurrentProcessToken().IsElevated() {
+	if !e.elevated && !windows.GetCurrentProcessToken().IsElevated() {
 		return errors.New("the core must run elevated to create a tunnel adapter")
 	}
 

@@ -15,8 +15,8 @@ Go runtime beside WireGuard's will not link.
 | --- | --- | --- | --- |
 | **Minimum version** | iOS 15 / macOS 13 | API 26 | 10, amd64 |
 | **Artifact** | `XRay.xcframework` + Swift sources | `XRay.aar` | `vless_core.exe` + `wintun.dll` |
-| **Consumed as** | SwiftPM package | gomobile AAR, via Gradle | child process, fetched by CMake |
-| **Runs in** | a packet tunnel extension | the app process | a process of its own |
+| **Consumed as** | SwiftPM package | gomobile AAR, via Gradle | Windows service, fetched by CMake |
+| **Runs in** | a packet tunnel extension | the app process | a service of its own |
 | **Packet stack** | [hev-socks5-tunnel][hev] | tun2socks (gVisor) | tun2socks (gVisor) over wintun |
 | **Tunnel configured by** | `NEPacketTunnelProvider` | `VpnService.Builder` | `winipcfg`, by hand |
 
@@ -24,11 +24,12 @@ Every platform speaks VLESS over **WebSocket + TLS** to the same server, over
 an authenticated loopback SOCKS5 inbound that Xray serves. Linux is not a
 target: the app builds for it as a CI check and ships nothing there.
 
-Windows is the odd one out in two ways. It runs out of process, because a Go
-panic or tun2socks reaching zap's `Fatal` calls `os.Exit`, which in-process
-would take the host app down with it. And nothing in Windows configures a
-tunnel for you, so addressing, routing and DNS are all explicit — see
-[The Windows core](#the-windows-core).
+Windows is the odd one out in two ways. It runs out of process, as a Windows
+service: a Go panic or tun2socks reaching zap's `Fatal` calls `os.Exit`, which
+in-process would take the host app down with it, and a tunnel that belongs to
+the app's process would go down with the app. And nothing in Windows
+configures a tunnel for you, so addressing, routing and DNS are all explicit —
+see [The Windows core](#the-windows-core).
 
 ## Usage
 
@@ -57,8 +58,9 @@ asset, pinned by tag in [vless_dart][plugin]:
 | Android | `ext.xrayCoreTag` in `android/build.gradle` | Gradle, unpacked into a jar plus jniLibs |
 | Windows | `XRAY_CORE_TAG` in `windows/CMakeLists.txt` | CMake, with a SHA-256 per asset |
 
-The Windows assets are hashed because `vless_core.exe` is spawned by an app
-that runs as administrator, and a release asset can be replaced under an
+The Windows assets are hashed because `vless_core.exe` is registered as a
+LocalSystem service by an app that runs as administrator, and a release asset
+can be replaced under an
 existing tag. A missing hash is a hard error rather than a silent fetch, so the
 pins cannot be left behind when the tag moves.
 
@@ -218,10 +220,20 @@ reviewable change.
 ### The Windows core
 
 `third_party/xray-mobile/cmd/vless_core` is the same Xray and tun2socks as a
-process of its own, driven by the plugin over stdin and stdout. Windows hands
-a tunnel nothing, so the core also creates the adapter, assigns addresses and
-routes, and installs a DNS policy (NRPT) rule that sends every lookup on the
-machine into the tunnel.
+process of its own. Windows hands a tunnel nothing, so the core also creates
+the adapter, assigns addresses and routes, and installs a DNS policy (NRPT)
+rule that sends every lookup on the machine into the tunnel.
+
+The plugin registers it as a demand-start LocalSystem service,
+`MysteriumVPNVless`, and attaches over `\\.\pipe\MysteriumVPNVless`, which only
+SYSTEM and elevated administrators can open. The tunnel belongs to the service,
+not to the app: the app crashing, being ended from Task Manager or logging off
+leaves it up, as WireGuard's tunnel service does, and an app started again
+attaches and is greeted with the current status. Any number of clients can be
+attached; events go to all of them. With no tunnel and nobody attached for 30
+seconds, the service stops itself. Run by hand instead, the core speaks the
+same protocol over stdin and stdout and takes the tunnel down when stdin
+closes.
 
 That rule is the one thing here that does harm when it outlives the process:
 left behind, nothing on the machine resolves. So:
@@ -232,23 +244,22 @@ left behind, nothing on the machine resolves. So:
   not there to remove it. This is a backstop and not the mechanism: a
   shutdown with Fast Startup hibernates the kernel rather than ending it, and
   the key can be expected to come back with it.
-- A closed stdin and a console close take the tunnel down, and interrupt a
-  start that is still in flight. So do a logoff and a shutdown when Windows
-  tells the core about them, which it stops doing for a process that has
-  user32 loaded; the plugin is told through its window and does not depend
-  on it.
-- The core clears a leftover rule when it starts, and the plugin does the
-  same when the app starts.
+- A service stop and a shutdown take the tunnel down, and interrupt a start
+  that is still in flight. Run by hand, so do a closed stdin and a console
+  close.
+- The core clears a leftover rule when it starts. The plugin does the same
+  when the app starts and when the service goes away under it, but only once
+  the service is stopped, so it never removes a live tunnel's rule.
 
-A killed core runs none of this. The plugin holds it in a job object that
-kills it with the app, which is why the plugin removes a leftover rule too.
+A killed core runs none of this. The plugin sets the service to restart after
+a crash, and the restarted core clears the rule on its way up.
 
 After a connect the core keeps the exit's host route on whatever the default
 route is now, so a change of network does not strand the tunnel, and reports
 the tunnel as lost if its adapter goes away.
 
-`internal/control` is the protocol and the ordering of starts and stops, and
-is tested on every platform. The files ending `_windows.go` are tested by the
+`internal/control` is the protocol, the ordering of starts and stops, and the
+clients coming and going, and is tested on every platform. The files ending `_windows.go` are tested by the
 `windows` CI job against a real registry and route table. Nothing in CI brings
 a tunnel up: that needs the wintun driver and an exit.
 
