@@ -7,7 +7,15 @@ why there are two namespaces.
 
 ## Unreleased
 
-Windows only; the Apple and Android cores are unchanged.
+Only the Windows core changes. The Apple provider gains the switch in Swift,
+on the same `-10` core.
+
+* Apple: a `VLESS_SWITCH` app message moves the running tunnel to another
+  server without taking it down. The provider restarts Xray on the session's
+  SOCKS port and credentials behind the same utun and bridge, re-applies the
+  network settings so the new server leaves the tunnel's routes, and answers
+  `{"switched":true}` once the connect's probe passes, or `{"error":…}` with
+  the tunnel left up carrying nothing.
 
 * Windows: the core runs as a Windows service, `MysteriumVPNVless`, and the
   plugin attaches to it over a named pipe instead of driving a child process

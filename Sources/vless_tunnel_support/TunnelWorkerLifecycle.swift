@@ -16,6 +16,10 @@ public enum TunnelRuntimeError: Error, Equatable {
     case probeFailed(String)
     /// A stop arrived while the tunnel was still coming up.
     case cancelled
+    /// A server switch arrived with no running tunnel to move.
+    case notRunning
+    /// The system did not apply the tunnel's network settings in time.
+    case settingsTimedOut
 }
 
 /// Coordinates the tun2socks worker, which runs a blocking call on its own

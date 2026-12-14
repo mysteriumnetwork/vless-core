@@ -138,6 +138,17 @@ excluded is discarded by the bridge, so pinning, excluded routes and IPv6
 filtering must change together; invalid pinned addresses fail startup
 explicitly.
 
+The app can move a running tunnel to another server with a `VLESS_SWITCH` app
+message: that line, a newline, then the new Xray config. The provider resolves
+the new server while the old one still carries traffic, stops Xray, re-applies
+the network settings so the new server's addresses leave the tunnel's routes
+and the old one's return to it, starts Xray on the session's SOCKS port and
+credentials, and runs the connect's probe. The utun and the bridge stay up
+throughout, so traffic in between is captured and fails rather than leaving
+outside the tunnel. The reply is `{"switched":true}` or `{"error":"…"}`; a failed
+switch leaves the tunnel up carrying nothing. An older provider answers nil,
+which the plugin reads as "cannot switch".
+
 The provider resolves with `AF_UNSPEC` and `AI_ADDRCONFIG` and prefers IPv4
 whenever the network has it, so ordinary networks behave as described above.
 An IPv6-only (NAT64/DNS64) network reports no IPv4, and the resolver returns a
