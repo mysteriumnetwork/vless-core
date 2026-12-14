@@ -115,6 +115,17 @@ type engine struct {
 	elevated bool
 }
 
+// socksEndpoint is the loopback inbound the bridge dials. A switch brings the
+// next Xray up on the same one, so the bridge never has to be told.
+type socksEndpoint struct {
+	port       int
+	user, pass string
+}
+
+// The running tunnel's, zero without one. Only Start, Switch and Stop touch
+// it, and the control loop runs those one at a time.
+var socks socksEndpoint
+
 func (engine) Version() string { return XRay.GetVersion() }
 
 func (e engine) Start(ctx context.Context, rawConfig string, onLost func(error)) (err error) {
@@ -228,6 +239,61 @@ func (e engine) Start(ctx context.Context, rawConfig string, onLost func(error))
 	if err := XRay.ApplyDNSPolicy(tunDNS); err != nil {
 		return fmt.Errorf("dns policy: %w", err)
 	}
+	socks = socksEndpoint{port: port, user: user, pass: pass}
+	return nil
+}
+
+// Switch replaces the proxy under a running tunnel. The adapter, its routes
+// and the DNS policy stay, so while Xray is down the machine's traffic still
+// goes into the tunnel and fails there, rather than leaving by its own
+// address. A failure leaves it that way, for the stop or the next attempt.
+func (engine) Switch(ctx context.Context, rawConfig string) error {
+	if socks.port == 0 {
+		return errors.New("no tunnel to switch")
+	}
+	config, err := XRay.PrepareSocksInbound([]byte(rawConfig), socks.port, socks.user, socks.pass)
+	if err != nil {
+		return err
+	}
+
+	// Resolved through the tunnel that is still up: the DNS policy sends the
+	// lookup there, and the old server answers until it is stopped below.
+	server, err := XRay.ProxyAddress(config)
+	if err != nil {
+		return err
+	}
+	exit, err := resolveExit(ctx, server)
+	if err != nil {
+		return err
+	}
+	if config, err = XRay.PinProxyAddress(config, exit.String()); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	// From here the tunnel carries nothing until the new server answers.
+	XRay.Stop()
+	// After the old proxy is gone and before the new one dials: the new
+	// exit's connection would otherwise be routed into the tunnel it carries.
+	if err := XRay.MoveExitRoute(exit); err != nil {
+		return fmt.Errorf("route the new exit: %w", err)
+	}
+	if err := XRay.Start(config); err != nil {
+		return fmt.Errorf("start xray: %w", err)
+	}
+
+	// The same two probes a start runs: the new server can complete the
+	// handshake and refuse our credentials, and the path from the adapter is
+	// only worth trusting once it has carried something.
+	if err := XRay.ProbeContext(ctx, probeDomain, probeTimeoutMs); err != nil {
+		return err
+	}
+	resolver := netip.AddrPortFrom(tunDNS[0], 53)
+	if err := XRay.ProbeResolver(ctx, resolver, probeDomain, adapterProbeTimeout); err != nil {
+		return fmt.Errorf("the tunnel adapter carries no traffic: %w", err)
+	}
 	return nil
 }
 
@@ -241,6 +307,7 @@ func (engine) Stop() {
 	XRay.UnconfigureTun()
 	XRay.StopTun2Socks()
 	XRay.Stop()
+	socks = socksEndpoint{}
 }
 
 func (engine) Stats() (uplink, downlink int64) {

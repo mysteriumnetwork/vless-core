@@ -259,6 +259,33 @@ func removeExitRouteLocked() {
 	exitRoute = nil
 }
 
+// MoveExitRoute points the configured tunnel's exit host route at another
+// exit, for a tunnel switching servers. The new route goes in before the old
+// one comes out, as when the default route moves.
+func MoveExitRoute(exit netip.Addr) error {
+	netMu.Lock()
+	defer netMu.Unlock()
+
+	if exitRoute == nil {
+		return errors.New("no tunnel is configured")
+	}
+	if exitRoute.prefix == netip.PrefixFrom(exit, exit.BitLen()) {
+		return nil
+	}
+	luid, err := winipcfg.LUIDFromGUID(&adapterGUID)
+	if err != nil {
+		return fmt.Errorf("resolve adapter luid: %w", err)
+	}
+
+	previous := *exitRoute
+	// Replaces exitRoute only once the new route is in.
+	if err := addExitRouteLocked(exit, luid); err != nil {
+		return err
+	}
+	_ = previous.luid.DeleteRoute(previous.prefix, previous.hop)
+	return nil
+}
+
 // defaultGatewayExcluding finds the default route the machine would use if the
 // tunnel were not there, which is the one the proxy's own traffic has to keep
 // using.

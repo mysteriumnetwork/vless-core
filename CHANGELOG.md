@@ -17,6 +17,12 @@ Windows only; the Apple and Android cores are unchanged.
   takes it down, and a service with no tunnel and no client for 30 seconds
   stops itself. Started by hand, the core keeps the stdin/stdout mode.
 * The greeting, `event=ready`, now carries the current `status`.
+* Windows: `cmd=switch` moves a running tunnel to another server without
+  taking it down, for a location change that lands on another gateway. Xray is
+  restarted with the new server behind the same adapter, routes and DNS rule,
+  and the exit's host route moves with it. The answer is `event=switched` once
+  the new server passes the connect's probes, or an `event=error` that leaves
+  the tunnel up carrying nothing.
 
 ## 1.4.3 — 2026-12-01
 
