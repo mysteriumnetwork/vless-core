@@ -71,6 +71,25 @@ final class TunnelXrayConfigPreparerTests: XCTestCase {
         XCTAssertNotEqual(try prepared().credentials, try prepared().credentials)
     }
 
+    func testASwitchKeepsTheSessionsPortAndCredentials() throws {
+        let session = try prepared()
+        let next = try TunnelXrayConfigPreparer.prepare(
+            Data(dartConfig.utf8), socksPort: session.socksPort, credentials: session.credentials
+        )
+
+        XCTAssertEqual(next.socksPort, session.socksPort)
+        XCTAssertEqual(next.credentials, session.credentials)
+        let root = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: next.config) as? [String: Any]
+        )
+        let inbound = try XCTUnwrap((root["inbounds"] as? [[String: Any]])?.first)
+        XCTAssertEqual(inbound["port"] as? Int, session.socksPort)
+        let settings = try XCTUnwrap(inbound["settings"] as? [String: Any])
+        let account = try XCTUnwrap((settings["accounts"] as? [[String: Any]])?.first)
+        XCTAssertEqual(account["user"] as? String, session.credentials.username)
+        XCTAssertEqual(account["pass"] as? String, session.credentials.password)
+    }
+
     func testRejectsMalformedJSON() {
         XCTAssertThrowsError(try TunnelXrayConfigPreparer.prepare(Data("{not json".utf8)))
     }
@@ -317,6 +336,43 @@ final class TunnelBridgeConfigurationTests: XCTestCase {
         XCTAssertEqual(Limits.platform, .roomy)
         #endif
         XCTAssertTrue(try config().contains("max-session-count: \(Limits.platform.maxSessionCount)"))
+    }
+}
+
+final class TunnelProviderMessagesTests: XCTestCase {
+
+    func testASwitchRequestCarriesTheConfigUntouched() throws {
+        let config = Data(#"{"outbounds":[]}"#.utf8)
+        let request = TunnelProviderMessages.switchRequest(config: config)
+
+        XCTAssertEqual(TunnelProviderMessages.switchConfig(in: request), config)
+    }
+
+    /// The plugin builds this by hand from its own copy of the constant.
+    func testTheWireFormatIsTheCommandLineThenTheConfig() {
+        let request = TunnelProviderMessages.switchRequest(config: Data("{}".utf8))
+        XCTAssertEqual(String(data: request, encoding: .utf8), "VLESS_SWITCH\n{}")
+    }
+
+    func testOtherMessagesAreNotSwitchRequests() {
+        XCTAssertNil(TunnelProviderMessages.switchConfig(in: Data("VLESS_STATS".utf8)))
+        XCTAssertNil(TunnelProviderMessages.switchConfig(in: Data("VLESS_SWITCH".utf8)))
+    }
+
+    func testRepliesAreNeverEmpty() throws {
+        let ok = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: TunnelProviderMessages.switchReply(error: nil))
+                as? [String: Any]
+        )
+        XCTAssertEqual(ok["switched"] as? Bool, true)
+
+        let failed = try XCTUnwrap(
+            JSONSerialization.jsonObject(
+                with: TunnelProviderMessages.switchReply(error: TunnelRuntimeError.notRunning)
+            ) as? [String: Any]
+        )
+        XCTAssertEqual(failed["error"] as? String, "notRunning")
+        XCTAssertNil(failed["switched"])
     }
 }
 

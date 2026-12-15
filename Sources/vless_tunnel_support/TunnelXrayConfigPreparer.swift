@@ -34,12 +34,20 @@ public enum TunnelConfigError: Error, Equatable {
 /// extension, where they never cross a process boundary.
 public enum TunnelXrayConfigPreparer {
     public static func prepare(_ raw: Data) throws -> PreparedTunnelConfig {
+        try prepare(raw, socksPort: try freeLoopbackPort(), credentials: try ProxyCredentials.random())
+    }
+
+    /// Prepares a config to serve on an inbound that already exists: a server
+    /// switch keeps the session's port and credentials, because the tun2socks
+    /// bridge in front of Xray stays connected to them.
+    public static func prepare(
+        _ raw: Data,
+        socksPort port: Int,
+        credentials: ProxyCredentials
+    ) throws -> PreparedTunnelConfig {
         guard var root = try? JSONSerialization.jsonObject(with: raw) as? [String: Any] else {
             throw TunnelConfigError.malformedConfig
         }
-
-        let port = try freeLoopbackPort()
-        let credentials = try ProxyCredentials.random()
 
         guard var inbounds = root["inbounds"] as? [[String: Any]],
               let index = inbounds.firstIndex(where: { $0["protocol"] as? String == "socks" })
