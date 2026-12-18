@@ -1,0 +1,71 @@
+package XRay
+
+import (
+	"fmt"
+	"net/netip"
+)
+
+// Whether a Windows tunnel adapter that gets no IPv6 interface can do without
+// one. Plain Go so it is tested everywhere; see [TunNetConfig.Address6].
+
+// Interface types, from the top 16 bits of a LUID (NET_LUID_LH).
+const (
+	ifTypeSoftwareLoopback = 24
+	// Teredo, 6to4, ISATAP and IP-HTTPS: IPv6 carried inside IPv4.
+	ifTypeTunnel = 131
+)
+
+// The DisabledComponents bit that takes IPv6 off every interface but loopback
+// and the transition tunnels, wintun's adapters included. 0xff and 0xffffffff
+// have it.
+const disabledComponentsNonTunnel = 0x10
+
+// ipv6State is the machine's IPv6, by interface LUID.
+type ipv6State struct {
+	// Interfaces IPv6 is enabled on.
+	interfaces []uint64
+	addresses  []ipv6Address
+	// Interfaces with a ::/0 route.
+	defaultRoutes []uint64
+}
+
+type ipv6Address struct {
+	luid uint64
+	addr netip.Addr
+}
+
+// ipv6Elsewhere reports IPv6 that could leave the machine other than through
+// the adapter [tun], or nil when there is none. [name] names an interface.
+//
+// A default route or a routable address is IPv6 in use. IPv6 enabled on an
+// interface is IPv6 a network change can bring, except on transition tunnels:
+// they carry nothing without an address, and DisabledComponents 0x10 leaves
+// them enabled.
+func ipv6Elsewhere(tun uint64, state ipv6State, name func(uint64) string) error {
+	for _, luid := range state.defaultRoutes {
+		if luid != tun {
+			return fmt.Errorf("%s has an IPv6 default route", name(luid))
+		}
+	}
+	for _, a := range state.addresses {
+		// Not which address: it is the user's own, and a 6to4 or Teredo one
+		// carries their IPv4 as well.
+		if a.luid != tun && a.addr.IsGlobalUnicast() {
+			return fmt.Errorf("%s has a routable IPv6 address", name(a.luid))
+		}
+	}
+	for _, luid := range state.interfaces {
+		if kind := ifType(luid); luid != tun && kind != ifTypeSoftwareLoopback && kind != ifTypeTunnel {
+			return fmt.Errorf("%s has IPv6 enabled", name(luid))
+		}
+	}
+	return nil
+}
+
+// ipv6SwitchedOff reports whether a DisabledComponents value keeps IPv6 off
+// the tunnel adapter for good. Changing it takes a restart.
+func ipv6SwitchedOff(disabledComponents uint32) bool {
+	return disabledComponents&disabledComponentsNonTunnel != 0
+}
+
+func ifType(luid uint64) uint16 { return uint16(luid >> 48) }

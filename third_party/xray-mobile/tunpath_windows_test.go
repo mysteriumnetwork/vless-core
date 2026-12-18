@@ -2,6 +2,7 @@ package XRay
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/binary"
 	"encoding/hex"
@@ -250,7 +251,7 @@ func TestAConfiguredAdapterCarriesTrafficBothWays(t *testing.T) {
 	dev, luid := openAdapter(t)
 	far := startFarSide(dev)
 
-	err := ConfigureTun(TunNetConfig{
+	err := ConfigureTun(context.Background(), TunNetConfig{
 		Address4: testTunAddress4,
 		Address6: testTunAddress6,
 		DNS:      []netip.Addr{testTunResolver},

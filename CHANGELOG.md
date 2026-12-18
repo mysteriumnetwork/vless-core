@@ -5,6 +5,19 @@ Each one names the `xray-v*` core release it pins; Android and Windows track
 that tag directly rather than this version. See **Releases** in the README for
 why there are two namespaces.
 
+## Unreleased
+
+* Windows: a PC with IPv6 switched off through `DisabledComponents` connects.
+  Its tunnel adapter gets no IPv6 interface, so assigning the tunnel's IPv6
+  address failed every connect with "set addresses: Element not found". IPv6
+  is now left out of the tunnel only when nothing else on the machine has it
+  either, so none can go around the tunnel; otherwise the connect fails and
+  names the interface that has IPv6. A tunnel up without IPv6 is reported lost
+  if IPv6 turns up elsewhere later, from a dock or a tethered phone say.
+* Windows: a new adapter's IP interfaces get up to five seconds to appear. Its
+  IPv6 is not waited for where `DisabledComponents` has it off, and a stop
+  during the wait ends it. Configuration errors name the address family.
+
 ## 1.4.3 — 2026-12-01
 
 Core `xray-v26.3.27-10` on Apple, `-11` on Android and Windows.
