@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/netip"
 	"sync"
+	"time"
 
 	"golang.org/x/sys/windows"
 	"golang.zx2c4.com/wireguard/windows/tunnel/winipcfg"
@@ -21,6 +22,11 @@ const (
 	// Low enough to beat the physical interface, without touching automatic
 	// metrics anywhere else.
 	tunInterfaceMetric = 1
+
+	// How long a new adapter's IP interfaces get to appear: TCP/IP can bind
+	// to it after wintun has returned it.
+	ipInterfaceWait = 5 * time.Second
+	ipInterfacePoll = 100 * time.Millisecond
 )
 
 // Fixed rather than random so the adapter's LUID is known before the adapter
@@ -65,6 +71,10 @@ type TunNetConfig struct {
 	// which leaks the real address while the UI says connected. The exits are
 	// IPv4-only, so v6 is refused inside the tunnel instead, which is where
 	// the client can see it fail.
+	//
+	// An adapter that gets no IPv6 interface, as with DisabledComponents, is
+	// configured without IPv6 only when nothing else on the machine has IPv6
+	// to fall through to. Otherwise ConfigureTun fails.
 	Address6 netip.Prefix
 	// DNS servers published on the adapter. Queries to them are routed into
 	// the tunnel and answered by Xray's dns-out.
@@ -106,6 +116,16 @@ func ConfigureTun(cfg TunNetConfig) error {
 		return fmt.Errorf("resolve adapter luid: %w", err)
 	}
 
+	// Before anything is changed, so a refusal has nothing to undo.
+	want6 := cfg.Address6.IsValid()
+	has6, elsewhere := awaitIPInterfaces(luid, want6)
+	if want6 && !has6 {
+		if elsewhere != nil {
+			return fmt.Errorf("the tunnel adapter has no IPv6, but %w", elsewhere)
+		}
+		cfg.Address6 = netip.Prefix{}
+	}
+
 	// Before the default routes below, not after. In between the two the
 	// proxy's own connection would be routed into the tunnel it is carrying.
 	if cfg.ExitIP.IsValid() {
@@ -142,7 +162,7 @@ func ConfigureTun(cfg TunNetConfig) error {
 		if err := luid.FlushRoutes(family); err != nil &&
 			!errors.Is(err, windows.ERROR_NOT_FOUND) {
 			unconfigureLocked(luid)
-			return fmt.Errorf("flush routes: %w", err)
+			return fmt.Errorf("flush %s routes: %w", ipVersion(family == windows.AF_INET6), err)
 		}
 	}
 
@@ -150,9 +170,16 @@ func ConfigureTun(cfg TunNetConfig) error {
 	if cfg.Address6.IsValid() {
 		addresses = append(addresses, cfg.Address6)
 	}
-	if err := luid.SetIPAddresses(addresses); err != nil {
+	// SetIPAddresses, one address at a time so a failure says which.
+	if err := luid.FlushIPAddresses(windows.AF_UNSPEC); err != nil {
 		unconfigureLocked(luid)
-		return fmt.Errorf("set addresses: %w", err)
+		return fmt.Errorf("flush addresses: %w", err)
+	}
+	for _, address := range addresses {
+		if err := luid.AddIPAddress(address); err != nil {
+			unconfigureLocked(luid)
+			return fmt.Errorf("set %s address %s: %w", ipVersion(address.Addr().Is6()), address, err)
+		}
 	}
 
 	routes := cfg.Routes
@@ -171,7 +198,7 @@ func ConfigureTun(cfg TunNetConfig) error {
 		// half, where the batch call could only say that something did.
 		if err := luid.AddRoute(route, hop, 0); err != nil {
 			unconfigureLocked(luid)
-			return fmt.Errorf("add route %s: %w", route, err)
+			return fmt.Errorf("add %s route %s: %w", ipVersion(route.Addr().Is6()), route, err)
 		}
 	}
 	for _, family := range families {
@@ -308,7 +335,7 @@ func interfaceMetric(luid winipcfg.LUID) uint32 {
 func setInterfaceParams(luid winipcfg.LUID, family winipcfg.AddressFamily, mtu uint32) error {
 	row, err := luid.IPInterface(family)
 	if err != nil {
-		return fmt.Errorf("read interface: %w", err)
+		return fmt.Errorf("read %s interface: %w", ipVersion(family == windows.AF_INET6), err)
 	}
 	row.UseAutomaticMetric = false
 	row.Metric = tunInterfaceMetric
@@ -316,7 +343,93 @@ func setInterfaceParams(luid winipcfg.LUID, family winipcfg.AddressFamily, mtu u
 		row.NLMTU = mtu
 	}
 	if err := row.Set(); err != nil {
-		return fmt.Errorf("set interface metric: %w", err)
+		return fmt.Errorf("set %s interface metric: %w", ipVersion(family == windows.AF_INET6), err)
 	}
 	return nil
+}
+
+// ipVersion names an address family in errors.
+func ipVersion(v6 bool) string {
+	if v6 {
+		return "IPv6"
+	}
+	return "IPv4"
+}
+
+// awaitIPInterfaces waits for TCP/IP to bind to the adapter, and reports
+// whether IPv6 did. IPv6 that is off everywhere else is not waited for: it is
+// not coming. elsewhere is [ipv6Elsewhere] for an adapter left without IPv6.
+func awaitIPInterfaces(luid winipcfg.LUID, want6 bool) (has6 bool, elsewhere error) {
+	deadline := time.Now().Add(ipInterfaceWait)
+	for {
+		_, err4 := luid.IPInterface(windows.AF_INET)
+		_, err6 := luid.IPInterface(windows.AF_INET6)
+		has6, elsewhere = err6 == nil, nil
+		if want6 && !has6 {
+			elsewhere = machineIPv6Elsewhere(luid)
+		}
+		ready := err4 == nil && (!want6 || has6 || elsewhere == nil)
+		if ready || !time.Now().Before(deadline) {
+			return has6, elsewhere
+		}
+		time.Sleep(ipInterfacePoll)
+	}
+}
+
+// machineIPv6Elsewhere is [ipv6Elsewhere] for this machine. Tables that cannot
+// be read are reported too: they cannot rule IPv6 out.
+func machineIPv6Elsewhere(tun winipcfg.LUID) error {
+	state, err := readIPv6State()
+	if err != nil {
+		return err
+	}
+	return ipv6Elsewhere(uint64(tun), state, interfaceName)
+}
+
+func readIPv6State() (ipv6State, error) {
+	var state ipv6State
+
+	interfaces, err := winipcfg.GetIPInterfaceTable(windows.AF_INET6)
+	if err != nil && !noIPv6Entries(err) {
+		return state, fmt.Errorf("read IPv6 interfaces: %w", err)
+	}
+	for i := range interfaces {
+		state.interfaces = append(state.interfaces, uint64(interfaces[i].InterfaceLUID))
+	}
+
+	addresses, err := winipcfg.GetUnicastIPAddressTable(windows.AF_INET6)
+	if err != nil && !noIPv6Entries(err) {
+		return state, fmt.Errorf("read IPv6 addresses: %w", err)
+	}
+	for i := range addresses {
+		state.addresses = append(state.addresses, ipv6Address{
+			luid: uint64(addresses[i].InterfaceLUID),
+			addr: addresses[i].Address.Addr(),
+		})
+	}
+
+	routes, err := winipcfg.GetIPForwardTable2(windows.AF_INET6)
+	if err != nil && !noIPv6Entries(err) {
+		return state, fmt.Errorf("read IPv6 routes: %w", err)
+	}
+	for i := range routes {
+		if routes[i].DestinationPrefix.PrefixLength == 0 {
+			state.defaultRoutes = append(state.defaultRoutes, uint64(routes[i].InterfaceLUID))
+		}
+	}
+	return state, nil
+}
+
+// noIPv6Entries is how the table reads say there is nothing to return: no
+// entries, or no IPv6 stack.
+func noIPv6Entries(err error) bool {
+	return errors.Is(err, windows.ERROR_NOT_FOUND) || errors.Is(err, windows.ERROR_NOT_SUPPORTED)
+}
+
+// interfaceName is what Windows network settings calls the interface.
+func interfaceName(luid uint64) string {
+	if row, err := winipcfg.LUID(luid).Interface(); err == nil && row.Alias() != "" {
+		return row.Alias()
+	}
+	return fmt.Sprintf("interface %#x", luid)
 }
