@@ -5,6 +5,14 @@ Each one names the `xray-v*` core release it pins; Android and Windows track
 that tag directly rather than this version. See **Releases** in the README for
 why there are two namespaces.
 
+## Unreleased
+
+* Windows: Xray's SOCKS inbound gets a loopback port that UDP can bind as well
+  as TCP. The port was checked for TCP alone, and Windows can reserve a port
+  for UDP alone (Hyper-V, WinNAT, WSL and Docker reserve ranges per protocol),
+  so a connect could fail with "listen udp 127.0.0.1:…: bind: An attempt was
+  made to access a socket in a way forbidden by its access permissions".
+
 ## 1.4.3 — 2026-12-01
 
 Core `xray-v26.3.27-10` on Apple, `-11` on Android and Windows.
