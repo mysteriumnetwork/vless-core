@@ -80,7 +80,7 @@ func TestIPv6CanBeLeftOutOnlyWhenNothingElseHasIt(t *testing.T) {
 				interfaces: []uint64{testLoopbackLUID, testEthernetLUID},
 				addresses:  []ipv6Address{addressOn(testEthernetLUID, "fe80::1%6")},
 			},
-			want: "IPv6 is enabled on Ethernet",
+			want: "Ethernet has IPv6 enabled",
 		},
 		{
 			name: "a dual-stack network",
@@ -97,7 +97,7 @@ func TestIPv6CanBeLeftOutOnlyWhenNothingElseHasIt(t *testing.T) {
 				interfaces: []uint64{testTeredoLUID},
 				addresses:  []ipv6Address{addressOn(testTeredoLUID, "2001:0:4136:e378::1")},
 			},
-			want: "Teredo Tunneling Pseudo-Interface has IPv6 address 2001:0:4136:e378::1",
+			want: "Teredo Tunneling Pseudo-Interface has a routable IPv6 address",
 		},
 		{
 			name: "a transition tunnel with a default route",
@@ -112,7 +112,7 @@ func TestIPv6CanBeLeftOutOnlyWhenNothingElseHasIt(t *testing.T) {
 			state: ipv6State{
 				addresses: []ipv6Address{addressOn(testTeredoLUID, "fd12:3456::1")},
 			},
-			want: "Teredo Tunneling Pseudo-Interface has IPv6 address fd12:3456::1",
+			want: "Teredo Tunneling Pseudo-Interface has a routable IPv6 address",
 		},
 	}
 
@@ -128,5 +128,32 @@ func TestIPv6CanBeLeftOutOnlyWhenNothingElseHasIt(t *testing.T) {
 				t.Fatalf("error = %q, want %q", err, tt.want)
 			}
 		})
+	}
+}
+
+// DisabledComponents as Microsoft documents it, and as users set it.
+func TestDisabledComponentsSaysWhetherTheAdapterCanHaveIPv6(t *testing.T) {
+	tests := []struct {
+		value uint32
+		off   bool
+	}{
+		// Not set: IPv6 everywhere.
+		{0, false},
+		// The transition tunnels only.
+		{0x01, false},
+		// IPv4 preferred, IPv6 still on.
+		{0x20, false},
+		// 0x10, alone or with other bits.
+		{0x10, true},
+		{0x11, true},
+		{0x30, true},
+		// Everything but loopback, and the same as it is often typed.
+		{0xff, true},
+		{0xffffffff, true},
+	}
+	for _, tt := range tests {
+		if got := ipv6SwitchedOff(tt.value); got != tt.off {
+			t.Errorf("ipv6SwitchedOff(%#x) = %v, want %v", tt.value, got, tt.off)
+		}
 	}
 }

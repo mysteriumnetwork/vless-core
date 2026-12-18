@@ -20,13 +20,16 @@ import (
 // traffic out through the physical interface instead.
 //
 // The first is repaired here. The second cannot be, so it is reported.
+//
+// So is IPv6 turning up outside a tunnel configured without it, from a dock
+// or a tethered phone say: nothing routes that IPv6 into the tunnel.
 
 const (
 	// A network switch arrives as a burst of changes, and the table is only
 	// worth reading once it has stopped moving.
 	watchSettle = 500 * time.Millisecond
-	// How long an adapter must stay missing to count as lost rather than as
-	// something passing.
+	// How long an adapter must stay missing, or IPv6 outside a tunnel without
+	// it stay there, to count as lost rather than as something passing.
 	watchRecheck = 3 * time.Second
 )
 
@@ -34,7 +37,9 @@ const (
 var watch *tunWatch
 
 type tunWatch struct {
-	luid   winipcfg.LUID
+	luid winipcfg.LUID
+	// Configured without IPv6, which holds only while nothing else has any.
+	noIPv6 bool
 	onLost func(error)
 
 	wake chan struct{}
@@ -47,11 +52,12 @@ type tunWatch struct {
 // startWatchLocked is best effort. A tunnel without a watcher is the tunnel
 // every release before this one had, so failing to register is said on stderr
 // and nothing more.
-func startWatchLocked(luid winipcfg.LUID, onLost func(error)) {
+func startWatchLocked(luid winipcfg.LUID, noIPv6 bool, onLost func(error)) {
 	stopWatchLocked()
 
 	w := &tunWatch{
 		luid:   luid,
+		noIPv6: noIPv6,
 		onLost: onLost,
 		wake:   make(chan struct{}, 1),
 		done:   make(chan struct{}),
@@ -149,7 +155,8 @@ func (w *tunWatch) pause(d time.Duration) bool {
 	}
 }
 
-// check returns an error only for an adapter that is gone.
+// check returns an error only for what OnLost is told of: an adapter that is
+// gone, or IPv6 outside a tunnel without it.
 func (w *tunWatch) check() error {
 	netMu.Lock()
 	defer netMu.Unlock()
@@ -162,6 +169,11 @@ func (w *tunWatch) check() error {
 		return err
 	}
 	followDefaultRouteLocked(w.luid)
+	if w.noIPv6 {
+		if err := ipv6ElsewhereOnMachine(w.luid); err != nil {
+			return noIPv6Error(err)
+		}
+	}
 	return nil
 }
 

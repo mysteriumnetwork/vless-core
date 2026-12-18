@@ -1,13 +1,16 @@
 package XRay
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/netip"
+	"os"
 	"sync"
 	"time"
 
 	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
 	"golang.zx2c4.com/wireguard/windows/tunnel/winipcfg"
 )
 
@@ -27,6 +30,8 @@ const (
 	// to it after wintun has returned it.
 	ipInterfaceWait = 5 * time.Second
 	ipInterfacePoll = 100 * time.Millisecond
+
+	tcpip6ParametersKeyPath = `SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters`
 )
 
 // Fixed rather than random so the adapter's LUID is known before the adapter
@@ -74,7 +79,8 @@ type TunNetConfig struct {
 	//
 	// An adapter that gets no IPv6 interface, as with DisabledComponents, is
 	// configured without IPv6 only when nothing else on the machine has IPv6
-	// to fall through to. Otherwise ConfigureTun fails.
+	// to fall through to, and the tunnel is reported lost if something gets
+	// some later. Otherwise ConfigureTun fails.
 	Address6 netip.Prefix
 	// DNS servers published on the adapter. Queries to them are routed into
 	// the tunnel and answered by Xray's dns-out.
@@ -86,11 +92,12 @@ type TunNetConfig struct {
 	// narrower, so that it does not take the machine's own traffic with it.
 	Routes []netip.Prefix
 	MTU    uint32
-	// OnLost is told when the adapter goes away under a configured tunnel,
-	// at most once. Nothing else would say so: the routes go with the
-	// adapter, traffic falls back to the physical interface, and the tunnel
-	// would still be reported as up. Called on the watcher's own goroutine,
-	// so it must not block and must not call back into this package.
+	// OnLost is told when the adapter goes away under a configured tunnel, or
+	// IPv6 turns up outside one configured without it, at most once. Nothing
+	// else would say so: traffic leaves through the physical interface, and
+	// the tunnel would still be reported as up. Called on the watcher's own
+	// goroutine, so it must not block and must not call back into this
+	// package.
 	OnLost func(error)
 }
 
@@ -99,11 +106,12 @@ type TunNetConfig struct {
 // tunnel as up.
 //
 // Any failure rolls the whole thing back, so a half-configured interface never
-// outlives the call.
+// outlives the call. Cancelling ctx ends the wait for the adapter's IP
+// interfaces, before anything is configured.
 //
 // It does not install the DNS policy. That is [ApplyDNSPolicy], and it comes
 // last.
-func ConfigureTun(cfg TunNetConfig) error {
+func ConfigureTun(ctx context.Context, cfg TunNetConfig) error {
 	netMu.Lock()
 	defer netMu.Unlock()
 
@@ -118,11 +126,23 @@ func ConfigureTun(cfg TunNetConfig) error {
 
 	// Before anything is changed, so a refusal has nothing to undo.
 	want6 := cfg.Address6.IsValid()
-	has6, elsewhere := awaitIPInterfaces(luid, want6)
-	if want6 && !has6 {
-		if elsewhere != nil {
-			return fmt.Errorf("the tunnel adapter has no IPv6, but %w", elsewhere)
+	has4, has6, err := awaitIPInterfaces(ctx, luid, want6)
+	if err != nil {
+		return err
+	}
+	if !has4 {
+		if err := adapterLost(luid); err != nil {
+			return err
 		}
+		return fmt.Errorf("tunnel has no IPv4 after %s", ipInterfaceWait)
+	}
+	without6 := want6 && !has6
+	if without6 {
+		if err := ipv6ElsewhereOnMachine(luid); err != nil {
+			return noIPv6Error(err)
+		}
+		fmt.Fprintf(os.Stderr, "vless_core: tunnel without IPv6: neither its adapter nor anything else has any (DisabledComponents %#x)\n",
+			ipv6DisabledComponents())
 		cfg.Address6 = netip.Prefix{}
 	}
 
@@ -218,7 +238,7 @@ func ConfigureTun(cfg TunNetConfig) error {
 		}
 	}
 
-	startWatchLocked(luid, cfg.OnLost)
+	startWatchLocked(luid, without6, cfg.OnLost)
 	return nil
 }
 
@@ -356,24 +376,42 @@ func ipVersion(v6 bool) string {
 	return "IPv4"
 }
 
-// awaitIPInterfaces waits for TCP/IP to bind to the adapter, and reports
-// whether IPv6 did. IPv6 that is off everywhere else is not waited for: it is
-// not coming. elsewhere is [ipv6Elsewhere] for an adapter left without IPv6.
-func awaitIPInterfaces(luid winipcfg.LUID, want6 bool) (has6 bool, elsewhere error) {
+// What the machine says about its IPv6, as variables only so that tests can
+// stand in for it. Replaced under netMu.
+var (
+	ipv6ElsewhereOnMachine = machineIPv6Elsewhere
+	ipv6DisabledComponents = readDisabledComponents
+)
+
+// awaitIPInterfaces waits for TCP/IP to bind to the adapter, and reports which
+// families it did. IPv6 is not waited for once DisabledComponents has it off
+// and nothing else has any: it is not coming. The registry alone cannot say
+// so, as a change to it waits for a restart.
+func awaitIPInterfaces(ctx context.Context, luid winipcfg.LUID, want6 bool) (has4, has6 bool, err error) {
+	off := want6 && ipv6SwitchedOff(ipv6DisabledComponents())
 	deadline := time.Now().Add(ipInterfaceWait)
+	poll := time.NewTicker(ipInterfacePoll)
+	defer poll.Stop()
 	for {
 		_, err4 := luid.IPInterface(windows.AF_INET)
 		_, err6 := luid.IPInterface(windows.AF_INET6)
-		has6, elsewhere = err6 == nil, nil
-		if want6 && !has6 {
-			elsewhere = machineIPv6Elsewhere(luid)
+		has4, has6 = err4 == nil, err6 == nil
+		settled := has4 && (!want6 || has6 || (off && ipv6ElsewhereOnMachine(luid) == nil))
+		if settled || !time.Now().Before(deadline) {
+			return has4, has6, nil
 		}
-		ready := err4 == nil && (!want6 || has6 || elsewhere == nil)
-		if ready || !time.Now().Before(deadline) {
-			return has6, elsewhere
+		select {
+		case <-ctx.Done():
+			return has4, has6, ctx.Err()
+		case <-poll.C:
 		}
-		time.Sleep(ipInterfacePoll)
 	}
+}
+
+// noIPv6Error is why a tunnel cannot go without IPv6: [elsewhere] would carry
+// IPv6 around it. Short, as the app's analytics keep 100 characters.
+func noIPv6Error(elsewhere error) error {
+	return fmt.Errorf("tunnel has no IPv6; %w", elsewhere)
 }
 
 // machineIPv6Elsewhere is [ipv6Elsewhere] for this machine. Tables that cannot
@@ -381,9 +419,24 @@ func awaitIPInterfaces(luid winipcfg.LUID, want6 bool) (has6 bool, elsewhere err
 func machineIPv6Elsewhere(tun winipcfg.LUID) error {
 	state, err := readIPv6State()
 	if err != nil {
-		return err
+		return fmt.Errorf("cannot rule out IPv6 elsewhere: %w", err)
 	}
 	return ipv6Elsewhere(uint64(tun), state, interfaceName)
+}
+
+// readDisabledComponents is the registry's DisabledComponents, or 0 where it
+// is not set.
+func readDisabledComponents() uint32 {
+	key, err := registry.OpenKey(registry.LOCAL_MACHINE, tcpip6ParametersKeyPath, registry.QUERY_VALUE)
+	if err != nil {
+		return 0
+	}
+	defer key.Close()
+	value, _, err := key.GetIntegerValue("DisabledComponents")
+	if err != nil {
+		return 0
+	}
+	return uint32(value)
 }
 
 func readIPv6State() (ipv6State, error) {

@@ -1,7 +1,9 @@
 package XRay
 
 import (
+	"errors"
 	"net/netip"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -56,7 +58,7 @@ func TestTheWatcherReportsALostAdapter(t *testing.T) {
 	lost := make(chan error, 1)
 
 	netMu.Lock()
-	startWatchLocked(noSuchAdapter, func(err error) { lost <- err })
+	startWatchLocked(noSuchAdapter, false, func(err error) { lost <- err })
 	w := watch
 	netMu.Unlock()
 	if w == nil {
@@ -82,10 +84,12 @@ func TestTheWatcherReportsALostAdapter(t *testing.T) {
 
 func TestTheWatcherSaysNothingAboutAHealthyAdapter(t *testing.T) {
 	luid := physicalInterface(t)
+	// No concern of a tunnel that has IPv6 of its own.
+	fakeMachineIPv6(t, 0, func() error { return errors.New("Ethernet has IPv6 enabled") })
 	lost := make(chan error, 1)
 
 	netMu.Lock()
-	startWatchLocked(luid, func(err error) { lost <- err })
+	startWatchLocked(luid, false, func(err error) { lost <- err })
 	w := watch
 	netMu.Unlock()
 	if w == nil {
@@ -113,6 +117,52 @@ func TestTheWatcherSaysNothingAboutAHealthyAdapter(t *testing.T) {
 	case <-stopped:
 	case <-time.After(5 * time.Second):
 		t.Fatal("stopping the watcher did not return")
+	}
+}
+
+// A tunnel without IPv6 holds only while nothing else has any. Something that
+// gets some later, a dock or a tethered phone, is reported as the tunnel lost;
+// until then the tunnel is left alone.
+func TestTheWatcherReportsIPv6TurningUpOutsideATunnelWithoutIt(t *testing.T) {
+	luid := physicalInterface(t)
+	var turnedUp atomic.Bool
+	fakeMachineIPv6(t, 0xff, func() error {
+		if turnedUp.Load() {
+			return errors.New("Ethernet 2 has IPv6 enabled")
+		}
+		return nil
+	})
+	lost := make(chan error, 1)
+
+	netMu.Lock()
+	startWatchLocked(luid, true, func(err error) { lost <- err })
+	w := watch
+	netMu.Unlock()
+	if w == nil {
+		t.Fatal("no change notification could be registered")
+	}
+	t.Cleanup(func() {
+		netMu.Lock()
+		stopWatchLocked()
+		netMu.Unlock()
+	})
+
+	w.poke()
+	select {
+	case err := <-lost:
+		t.Fatalf("reported lost while nothing else had IPv6: %v", err)
+	case <-time.After(watchSettle + watchRecheck + time.Second):
+	}
+
+	turnedUp.Store(true)
+	w.poke()
+	select {
+	case err := <-lost:
+		if want := "tunnel has no IPv6; Ethernet 2 has IPv6 enabled"; err == nil || err.Error() != want {
+			t.Fatalf("reported %v, want %q", err, want)
+		}
+	case <-time.After(watchSettle + watchRecheck + 5*time.Second):
+		t.Fatal("IPv6 outside the tunnel was never reported")
 	}
 }
 
