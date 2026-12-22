@@ -17,6 +17,11 @@ why there are two namespaces.
 * Windows: a new adapter's IP interfaces get up to five seconds to appear. Its
   IPv6 is not waited for where `DisabledComponents` has it off, and a stop
   during the wait ends it. Configuration errors name the address family.
+* Windows: Xray's SOCKS inbound gets a loopback port that UDP can bind as well
+  as TCP. The port was checked for TCP alone, and Windows can reserve a port
+  for UDP alone (Hyper-V, WinNAT, WSL and Docker reserve ranges per protocol),
+  so a connect could fail with "listen udp 127.0.0.1:…: bind: An attempt was
+  made to access a socket in a way forbidden by its access permissions".
 
 ## 1.4.3 — 2026-12-01
 
