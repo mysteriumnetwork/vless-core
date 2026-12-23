@@ -33,6 +33,8 @@ func TestTheFreePortTakesTCPAndUDP(t *testing.T) {
 
 // skipIfTaken skips when another process took the port after FreePort released
 // it. A reserved port is refused with WSAEACCES instead, and must still fail.
+// Rarely that is a taken one too: Windows also gives WSAEACCES for a port held
+// on 0.0.0.0 by another account or with SO_EXCLUSIVEADDRUSE.
 func skipIfTaken(t *testing.T, err error) {
 	t.Helper()
 	// Windows returns its own code; syscall.EADDRINUSE is made up there.
