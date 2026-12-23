@@ -373,6 +373,15 @@ final class TunnelProviderMessagesTests: XCTestCase {
         )
         XCTAssertEqual(failed["error"] as? String, "notRunning")
         XCTAssertNil(failed["switched"])
+        XCTAssertNil(failed["intact"])
+    }
+
+    func testAFailedSwitchThatChangedNothingSaysSo() throws {
+        let reply = TunnelProviderMessages.switchReply(
+            error: TunnelConfigError.unresolvableServer, intact: true)
+        let failed = try XCTUnwrap(JSONSerialization.jsonObject(with: reply) as? [String: Any])
+        XCTAssertEqual(failed["error"] as? String, "unresolvableServer")
+        XCTAssertEqual(failed["intact"] as? Bool, true)
     }
 }
 

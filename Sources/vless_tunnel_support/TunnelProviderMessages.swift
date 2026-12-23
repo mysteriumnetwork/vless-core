@@ -27,8 +27,12 @@ public enum TunnelProviderMessages {
 
     /// Never empty: a provider that does not know the request answers nil,
     /// which is how the plugin tells "cannot switch" from a switch that failed.
-    public static func switchReply(error: Error?) -> Data {
-        let body: [String: Any] = error.map { ["error": "\($0)"] } ?? ["switched": true]
+    ///
+    /// `intact` goes with an error, and says that the old server still carries
+    /// the tunnel. Without it the tunnel is up and carries nothing.
+    public static func switchReply(error: Error?, intact: Bool = false) -> Data {
+        var body: [String: Any] = error.map { ["error": "\($0)"] } ?? ["switched": true]
+        if error != nil, intact { body["intact"] = true }
         return (try? JSONSerialization.data(withJSONObject: body)) ?? Data("{}".utf8)
     }
 }

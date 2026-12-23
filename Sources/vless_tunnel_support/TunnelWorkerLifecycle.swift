@@ -20,6 +20,8 @@ public enum TunnelRuntimeError: Error, Equatable {
     case notRunning
     /// The system did not apply the tunnel's network settings in time.
     case settingsTimedOut
+    /// The bridge's port could not be kept for the next Xray.
+    case portNotHeld(errno: Int32)
 }
 
 /// Coordinates the tun2socks worker, which runs a blocking call on its own

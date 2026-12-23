@@ -18,7 +18,6 @@ private let tunnelAddress = "198.18.0.1"
 private let tunnelAddressIPv6 = "fd00:198:18::1"
 private let hevStartupGrace: TimeInterval = 0.25
 private let hevShutdownTimeout: TimeInterval = 2
-private let settingsTimeout: TimeInterval = 10
 
 private let log = OSLog(
     subsystem: Bundle.main.bundleIdentifier ?? "vless_dart.tunnel",
@@ -36,6 +35,12 @@ open class VlessPacketTunnelProvider: NEPacketTunnelProvider {
     /// port and credentials, which the bridge stays connected to. Only touched
     /// on `runtimeQueue`.
     private var session: PreparedTunnelConfig?
+    /// A switch failed with the old server already gone, so the tunnel carries
+    /// nothing until it is stopped or a later switch goes through. Only touched
+    /// on `runtimeQueue`.
+    private var stranded = false
+    /// The bridge's port, while no Xray has it. Only touched on `runtimeQueue`.
+    private var portHold: LoopbackPortHold?
     /// Raised by `stopTunnel` before it queues its teardown, so a start that is
     /// still on `runtimeQueue` gives up instead of making the stop wait.
     private let stopSignal = StopSignal()
@@ -158,15 +163,16 @@ open class VlessPacketTunnelProvider: NEPacketTunnelProvider {
     override open func handleAppMessage(_ messageData: Data, completionHandler: ((Data?) -> Void)?) {
         if let config = TunnelProviderMessages.switchConfig(in: messageData) {
             runtimeQueue.async {
-                var failure: Error?
-                do {
-                    try self.switchServer(config)
+                let failure = self.switchServer(config)
+                if let failure {
+                    os_log("[TUNNEL] switch failed: %@", log: log, type: .error,
+                           "\(failure.reason)")
+                } else {
                     os_log("[TUNNEL] switched server", log: log, type: .info)
-                } catch {
-                    os_log("[TUNNEL] switch failed: %@", log: log, type: .error, "\(error)")
-                    failure = error
                 }
-                completionHandler?(TunnelProviderMessages.switchReply(error: failure))
+                completionHandler?(TunnelProviderMessages.switchReply(
+                    error: failure?.reason, intact: failure?.intact ?? false
+                ))
             }
             return
         }
@@ -271,36 +277,46 @@ open class VlessPacketTunnelProvider: NEPacketTunnelProvider {
     /// The utun, its DNS and the hev bridge stay; only Xray behind the bridge
     /// is replaced, on the session's SOCKS port and credentials. Until the new
     /// server passes the probe, traffic is captured and fails rather than
-    /// leaving outside the tunnel, and a failure leaves it so for the app to
-    /// replace the tunnel. On `runtimeQueue`, so a stop queues behind it.
-    private func switchServer(_ raw: Data) throws {
-        guard started, let current = session else { throw TunnelRuntimeError.notRunning }
-
-        let prepared = try TunnelXrayConfigPreparer.prepare(
-            raw, socksPort: current.socksPort, credentials: current.credentials
-        )
-        // While the old server still carries traffic, so the lookup works
-        // whichever way the system routes it.
-        let addresses = resolveAll(prepared.serverAddress, family: AF_UNSPEC)
-        guard let resolved = addresses.first(where: IPLiteral.isIPv4) ?? addresses.first else {
-            throw TunnelConfigError.unresolvableServer
+    /// leaving outside the tunnel.
+    ///
+    /// A failure past the stop leaves it so, and what follows has to be a stop
+    /// and a start. Another switch is no way out: its lookup may go into the
+    /// tunnel that carries nothing.
+    private func switchServer(_ raw: Data) -> TunnelSwitchFailure? {
+        guard started, let current = session else {
+            return TunnelSwitchFailure(reason: TunnelRuntimeError.notRunning, intact: false)
         }
-        let pinned = try TunnelXrayConfigPreparer.pinningServerAddress(prepared, to: resolved)
-        if stopSignal.isRaised { throw TunnelRuntimeError.cancelled }
+        switch serverSwitch(port: current.socksPort).run(raw, replacing: current) {
+        case let .success(next):
+            session = next
+            stranded = false
+            return nil
+        case let .failure(failure):
+            stranded = !failure.intact
+            return failure
+        }
+    }
 
-        os_log("[TUNNEL] switching; server=%@", log: log, type: .info, prepared.serverAddress)
-        XRayStop()
-        // The new server has to leave the tunnel's routes, or Xray dials it
-        // back into the tunnel. The old one's addresses return to the tunnel.
-        try applyNetworkSettingsAndWait(resolved: resolved, addresses: addresses)
-        if stopSignal.isRaised { throw TunnelRuntimeError.cancelled }
-
-        var xrayError: NSError?
-        XRayStart(pinned.config, &xrayError)
-        if let xrayError { throw xrayError }
-        session = pinned
-
-        try probeTunnel()
+    private func serverSwitch(port: Int) -> TunnelServerSwitch {
+        TunnelServerSwitch(
+            stranded: stranded,
+            isStopped: { [stopSignal] in stopSignal.isRaised },
+            resolve: { host in
+                os_log("[TUNNEL] switching; server=%@", log: log, type: .info, host)
+                return self.resolveAll(host, family: AF_UNSPEC)
+            },
+            // Still held after a switch that failed: the bridge goes on dialling.
+            holdPort: { self.portHold = try self.portHold ?? LoopbackPortHold(port: port) },
+            stopCore: { XRayStop() },
+            applySettings: { self.applyNetworkSettings(resolved: $0, addresses: $1, completion: $2) },
+            startCore: { config in
+                var xrayError: NSError?
+                XRayStart(config, &xrayError)
+                if let xrayError { throw xrayError }
+            },
+            releasePort: { self.portHold = nil },
+            probe: { try self.probeTunnel() }
+        )
     }
 
     /// The tun2socks worker returned without being asked to, so the tunnel is up
@@ -318,6 +334,7 @@ open class VlessPacketTunnelProvider: NEPacketTunnelProvider {
     private func teardown() {
         started = false
         session = nil
+        stranded = false
         footprintTimer?.cancel()
         footprintTimer = nil
 
@@ -334,6 +351,7 @@ open class VlessPacketTunnelProvider: NEPacketTunnelProvider {
         }
 
         XRayStop()
+        portHold = nil
     }
 
     // MARK: - Memory
@@ -428,21 +446,6 @@ open class VlessPacketTunnelProvider: NEPacketTunnelProvider {
         settings.dnsSettings = dns
 
         setTunnelNetworkSettings(settings, completionHandler: completion)
-    }
-
-    /// `applyNetworkSettings` for `runtimeQueue`. The system never completes
-    /// on that queue, so waiting here cannot deadlock.
-    private func applyNetworkSettingsAndWait(resolved: String, addresses: [String]) throws {
-        let done = DispatchSemaphore(value: 0)
-        var failure: Error?
-        applyNetworkSettings(resolved: resolved, addresses: addresses) { error in
-            failure = error
-            done.signal()
-        }
-        guard done.wait(timeout: .now() + settingsTimeout) == .success else {
-            throw TunnelRuntimeError.settingsTimedOut
-        }
-        if let failure { throw failure }
     }
 
     /// Every address the host resolves to in [family], so all of them can be

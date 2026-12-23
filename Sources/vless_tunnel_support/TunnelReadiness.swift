@@ -30,41 +30,69 @@ public enum TunnelReadiness {
         isCancelled: @escaping () -> Bool,
         probe: @escaping () throws -> Void
     ) -> Outcome {
-        if isCancelled() { return .cancelled }
-
-        let result = ProbeResult()
-        let finished = DispatchSemaphore(value: 0)
-        Thread {
-            do {
-                try probe()
-                result.set(.ready)
-            } catch {
-                result.set(.failed((error as NSError).localizedDescription))
+        do {
+            return try StoppableWait.value(pollInterval: pollInterval, isStopped: isCancelled) { done in
+                Thread {
+                    do {
+                        try probe()
+                        done(.ready)
+                    } catch {
+                        done(.failed((error as NSError).localizedDescription))
+                    }
+                }.start()
             }
-            finished.signal()
-        }.start()
-
-        while finished.wait(timeout: .now() + pollInterval) == .timedOut {
-            if isCancelled() { return .cancelled }
+        } catch {
+            return .cancelled
         }
-        return result.get()
+    }
+}
+
+/// Waits for something that takes its time and cannot be interrupted, without
+/// letting it hold up a stop. What is given up on may still be running; nothing
+/// waits for it.
+enum StoppableWait {
+
+    /// Has `work` begin, and waits for the value it hands back. Throws
+    /// `cancelled` as soon as `isStopped` turns true, and does not begin when it
+    /// already is.
+    static func value<Value>(
+        limit: (seconds: TimeInterval, else: Error)? = nil,
+        pollInterval: TimeInterval = 0.05,
+        isStopped: () -> Bool,
+        of work: (@escaping (Value) -> Void) -> Void
+    ) throws -> Value {
+        if isStopped() { throw TunnelRuntimeError.cancelled }
+
+        let answer = Answer<Value>()
+        let answered = DispatchSemaphore(value: 0)
+        let deadline = limit.map { DispatchTime.now() + $0.seconds }
+        work {
+            answer.set($0)
+            answered.signal()
+        }
+
+        while answered.wait(timeout: .now() + pollInterval) == .timedOut {
+            if isStopped() { throw TunnelRuntimeError.cancelled }
+            if let limit, let deadline, .now() >= deadline { throw limit.else }
+        }
+        return answer.get()!
     }
 
-    /// Written once by the probe's thread, read once by the waiter.
-    private final class ProbeResult: @unchecked Sendable {
+    /// Written once by whoever does the work, read once by the waiter.
+    private final class Answer<Value>: @unchecked Sendable {
         private let lock = NSLock()
-        private var outcome = Outcome.failed("the probe never finished")
+        private var value: Value?
 
-        func set(_ value: Outcome) {
+        func set(_ value: Value) {
             lock.lock()
-            outcome = value
+            self.value = value
             lock.unlock()
         }
 
-        func get() -> Outcome {
+        func get() -> Value? {
             lock.lock()
             defer { lock.unlock() }
-            return outcome
+            return value
         }
     }
 }

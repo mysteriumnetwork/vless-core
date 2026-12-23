@@ -14,8 +14,11 @@ provider gains the switch in Swift, on the same `-10` core.
   server without taking it down. The provider restarts Xray on the session's
   SOCKS port and credentials behind the same utun and bridge, re-applies the
   network settings so the new server leaves the tunnel's routes, and answers
-  `{"switched":true}` once the connect's probe passes, or `{"error":…}` with
-  the tunnel left up carrying nothing.
+  `{"switched":true}` once the connect's probe passes. The port is kept from
+  anyone else meanwhile, and a stop does not wait for the lookup or the
+  settings. A failure is `{"error":…}`, with `"intact":true` when the old server
+  still carries the tunnel; without it the tunnel is up, carries nothing, and
+  has to be stopped and started.
 
 * Windows: the core runs as a Windows service, `MysteriumVPNVless`, and the
   plugin attaches to it over a named pipe instead of driving a child process
