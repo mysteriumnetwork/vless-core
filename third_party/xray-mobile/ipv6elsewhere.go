@@ -35,7 +35,8 @@ type ipv6Address struct {
 }
 
 // ipv6Elsewhere reports IPv6 that could leave the machine other than through
-// the adapter [tun], or nil when there is none. [name] names an interface.
+// the adapter [tun], or nil when there is none. [name] names an interface, and
+// comes last because some names are long; see [noIPv6Error].
 //
 // A default route or a routable address is IPv6 in use. IPv6 enabled on an
 // interface is IPv6 a network change can bring, except on transition tunnels:
@@ -44,22 +45,29 @@ type ipv6Address struct {
 func ipv6Elsewhere(tun uint64, state ipv6State, name func(uint64) string) error {
 	for _, luid := range state.defaultRoutes {
 		if luid != tun {
-			return fmt.Errorf("%s has an IPv6 default route", name(luid))
+			return fmt.Errorf("::/0 route on %s", name(luid))
 		}
 	}
 	for _, a := range state.addresses {
 		// Not which address: it is the user's own, and a 6to4 or Teredo one
 		// carries their IPv4 as well.
 		if a.luid != tun && a.addr.IsGlobalUnicast() {
-			return fmt.Errorf("%s has a routable IPv6 address", name(a.luid))
+			return fmt.Errorf("address on %s", name(a.luid))
 		}
 	}
 	for _, luid := range state.interfaces {
 		if kind := ifType(luid); luid != tun && kind != ifTypeSoftwareLoopback && kind != ifTypeTunnel {
-			return fmt.Errorf("%s has IPv6 enabled", name(luid))
+			return fmt.Errorf("enabled on %s", name(luid))
 		}
 	}
 	return nil
+}
+
+// noIPv6Error is why a tunnel cannot go without IPv6: what [ipv6Elsewhere]
+// found, or that it cannot be ruled out. Short, as the app's analytics keep
+// 100 characters, 51 of which are what the app and the core put in front.
+func noIPv6Error(reason error) error {
+	return fmt.Errorf("no tunnel IPv6; %w", reason)
 }
 
 // ipv6SwitchedOff reports whether a DisabledComponents value keeps IPv6 off

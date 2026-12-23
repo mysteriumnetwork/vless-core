@@ -408,18 +408,12 @@ func awaitIPInterfaces(ctx context.Context, luid winipcfg.LUID, want6 bool) (has
 	}
 }
 
-// noIPv6Error is why a tunnel cannot go without IPv6: [elsewhere] would carry
-// IPv6 around it. Short, as the app's analytics keep 100 characters.
-func noIPv6Error(elsewhere error) error {
-	return fmt.Errorf("tunnel has no IPv6; %w", elsewhere)
-}
-
 // machineIPv6Elsewhere is [ipv6Elsewhere] for this machine. Tables that cannot
 // be read are reported too: they cannot rule IPv6 out.
 func machineIPv6Elsewhere(tun winipcfg.LUID) error {
 	state, err := readIPv6State()
 	if err != nil {
-		return fmt.Errorf("cannot rule out IPv6 elsewhere: %w", err)
+		return err
 	}
 	return ipv6Elsewhere(uint64(tun), state, interfaceName)
 }

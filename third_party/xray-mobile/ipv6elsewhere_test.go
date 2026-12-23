@@ -2,6 +2,7 @@ package XRay
 
 import (
 	"net/netip"
+	"strings"
 	"testing"
 )
 
@@ -80,7 +81,7 @@ func TestIPv6CanBeLeftOutOnlyWhenNothingElseHasIt(t *testing.T) {
 				interfaces: []uint64{testLoopbackLUID, testEthernetLUID},
 				addresses:  []ipv6Address{addressOn(testEthernetLUID, "fe80::1%6")},
 			},
-			want: "Ethernet has IPv6 enabled",
+			want: "enabled on Ethernet",
 		},
 		{
 			name: "a dual-stack network",
@@ -89,7 +90,7 @@ func TestIPv6CanBeLeftOutOnlyWhenNothingElseHasIt(t *testing.T) {
 				addresses:     []ipv6Address{addressOn(testEthernetLUID, "2001:db8::5")},
 				defaultRoutes: []uint64{testEthernetLUID},
 			},
-			want: "Ethernet has an IPv6 default route",
+			want: "::/0 route on Ethernet",
 		},
 		{
 			name: "a transition tunnel with an address",
@@ -97,7 +98,7 @@ func TestIPv6CanBeLeftOutOnlyWhenNothingElseHasIt(t *testing.T) {
 				interfaces: []uint64{testTeredoLUID},
 				addresses:  []ipv6Address{addressOn(testTeredoLUID, "2001:0:4136:e378::1")},
 			},
-			want: "Teredo Tunneling Pseudo-Interface has a routable IPv6 address",
+			want: "address on Teredo Tunneling Pseudo-Interface",
 		},
 		{
 			name: "a transition tunnel with a default route",
@@ -105,14 +106,14 @@ func TestIPv6CanBeLeftOutOnlyWhenNothingElseHasIt(t *testing.T) {
 				interfaces:    []uint64{testTeredoLUID},
 				defaultRoutes: []uint64{testTeredoLUID},
 			},
-			want: "Teredo Tunneling Pseudo-Interface has an IPv6 default route",
+			want: "::/0 route on Teredo Tunneling Pseudo-Interface",
 		},
 		{
 			name: "a unique local address",
 			state: ipv6State{
 				addresses: []ipv6Address{addressOn(testTeredoLUID, "fd12:3456::1")},
 			},
-			want: "Teredo Tunneling Pseudo-Interface has a routable IPv6 address",
+			want: "address on Teredo Tunneling Pseudo-Interface",
 		},
 	}
 
@@ -128,6 +129,35 @@ func TestIPv6CanBeLeftOutOnlyWhenNothingElseHasIt(t *testing.T) {
 				t.Fatalf("error = %q, want %q", err, tt.want)
 			}
 		})
+	}
+}
+
+// The app's analytics keep 100 characters of the error as the app words it,
+// and that is all support has to go on. Whatever the interface is called, they
+// have to say that the tunnel has no IPv6, what kind of IPv6 is elsewhere, and
+// enough of the name to find it by.
+func TestARefusalFitsWhatTheAnalyticsKeep(t *testing.T) {
+	const (
+		kept = 100
+		// The app's, then cmd/vless_core's.
+		prefix = "PlatformException(core_error, configure interface: "
+		alias  = "vEthernet (WSL (Hyper-V firewall))"
+	)
+	tests := []struct {
+		reason string
+		state  ipv6State
+	}{
+		{"::/0 route on ", ipv6State{defaultRoutes: []uint64{testEthernetLUID}}},
+		{"address on ", ipv6State{addresses: []ipv6Address{addressOn(testEthernetLUID, "2001:db8::5")}}},
+		{"enabled on ", ipv6State{interfaces: []uint64{testEthernetLUID}}},
+	}
+	for _, tt := range tests {
+		err := noIPv6Error(ipv6Elsewhere(testTunLUID, tt.state, func(uint64) string { return alias }))
+		message := prefix + err.Error()
+		message = message[:min(kept, len(message))]
+		if want := prefix + "no tunnel IPv6; " + tt.reason + "vEthernet (WSL"; !strings.HasPrefix(message, want) {
+			t.Errorf("cut to %q, want at least %q", message, want)
+		}
 	}
 }
 

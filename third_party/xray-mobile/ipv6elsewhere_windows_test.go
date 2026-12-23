@@ -261,7 +261,7 @@ func TestAnAdapterWithoutIPv6IsRefusedWhileTheMachineHasIPv6(t *testing.T) {
 	if err == nil {
 		t.Fatalf("an adapter without IPv6 was configured\n%s", describeRoutes(luid))
 	}
-	if !strings.HasPrefix(err.Error(), "tunnel has no IPv6; ") {
+	if !strings.HasPrefix(err.Error(), "no tunnel IPv6; ") {
 		t.Fatalf("refused, but not for its IPv6: %v", err)
 	}
 	t.Logf("refused: %v", err)

@@ -85,7 +85,7 @@ func TestTheWatcherReportsALostAdapter(t *testing.T) {
 func TestTheWatcherSaysNothingAboutAHealthyAdapter(t *testing.T) {
 	luid := physicalInterface(t)
 	// No concern of a tunnel that has IPv6 of its own.
-	fakeMachineIPv6(t, 0, func() error { return errors.New("Ethernet has IPv6 enabled") })
+	fakeMachineIPv6(t, 0, func() error { return errors.New("enabled on Ethernet") })
 	lost := make(chan error, 1)
 
 	netMu.Lock()
@@ -128,7 +128,7 @@ func TestTheWatcherReportsIPv6TurningUpOutsideATunnelWithoutIt(t *testing.T) {
 	var turnedUp atomic.Bool
 	fakeMachineIPv6(t, 0xff, func() error {
 		if turnedUp.Load() {
-			return errors.New("Ethernet 2 has IPv6 enabled")
+			return errors.New("enabled on Ethernet 2")
 		}
 		return nil
 	})
@@ -158,7 +158,7 @@ func TestTheWatcherReportsIPv6TurningUpOutsideATunnelWithoutIt(t *testing.T) {
 	w.poke()
 	select {
 	case err := <-lost:
-		if want := "tunnel has no IPv6; Ethernet 2 has IPv6 enabled"; err == nil || err.Error() != want {
+		if want := "no tunnel IPv6; enabled on Ethernet 2"; err == nil || err.Error() != want {
 			t.Fatalf("reported %v, want %q", err, want)
 		}
 	case <-time.After(watchSettle + watchRecheck + 5*time.Second):
