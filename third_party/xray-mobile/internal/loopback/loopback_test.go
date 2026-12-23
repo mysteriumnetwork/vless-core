@@ -99,6 +99,32 @@ func TestARefusedPortIsNotReturned(t *testing.T) {
 	}
 }
 
+// The same on real sockets, where only the bind itself can say that somebody
+// else has the port. A switch would otherwise find out from Xray, with the old
+// server already stopped.
+func TestAPortTakenForUDPIsPassedOver(t *testing.T) {
+	held, taken, err := bindUDP(0)
+	if err != nil {
+		t.Fatalf("take a port for udp: %v", err)
+	}
+	defer held.Close()
+
+	offered := false
+	tcp := func(port int) (io.Closer, int, error) {
+		if port == 0 && !offered {
+			offered, port = true, taken
+		}
+		return bindTCP(port)
+	}
+	port, err := freePort(binder{"tcp", tcp}, binder{"udp", bindUDP})
+	if err != nil {
+		t.Fatalf("freePort: %v", err)
+	}
+	if port == taken {
+		t.Errorf("settled for port %d, which is taken for udp", port)
+	}
+}
+
 // Both ends of the search, because the first refusal is the reservation that
 // started it, and the protocols ahead of the reasons, which analytics cut off.
 func TestItGivesUpNamingTheFirstRefusalAndTheLast(t *testing.T) {

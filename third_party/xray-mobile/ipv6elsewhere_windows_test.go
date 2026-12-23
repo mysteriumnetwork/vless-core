@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"os/exec"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -203,6 +204,67 @@ func TestAnAdapterWithoutIPv6GoesWithoutWhereIPv6IsOff(t *testing.T) {
 	if err := roundTrip(5 * time.Second); err != nil {
 		t.Fatalf("%v; the far side saw %d datagram(s) and answered %d\n%s",
 			err, far.seen.Load(), far.answered.Load(), describeRoutes(luid))
+	}
+}
+
+// A switch moves the exit's route and nothing else. The tunnel goes on without
+// IPv6, under the watcher it was brought up with, which reports IPv6 that
+// turns up once the new server carries the tunnel.
+func TestASwitchKeepsTheWatchOfATunnelWithoutIPv6(t *testing.T) {
+	physical := physicalInterface(t)
+	var turnedUp atomic.Bool
+	fakeMachineIPv6(t, 0xff, func() error {
+		if turnedUp.Load() {
+			return errors.New("enabled on Ethernet 2")
+		}
+		return nil
+	})
+	_, luid := openAdapterWithoutIPv6(t)
+
+	lost := make(chan error, 1)
+	cfg := testTunConfig()
+	cfg.ExitIP = testExit
+	cfg.OnLost = func(err error) { lost <- err }
+	if err := ConfigureTun(context.Background(), cfg); err != nil {
+		t.Fatalf("ConfigureTun: %v", err)
+	}
+	watching := func() *tunWatch {
+		netMu.Lock()
+		defer netMu.Unlock()
+		return watch
+	}
+	before := watching()
+
+	next := netip.MustParseAddr("192.0.2.2")
+	if err := MoveExitRoute(next); err != nil {
+		t.Fatalf("MoveExitRoute: %v", err)
+	}
+	if !hasRoute(physical, netip.PrefixFrom(next, 32)) {
+		t.Errorf("no route to the new exit\n%s", describeRoutes(physical))
+	}
+	if hasRoute(physical, netip.PrefixFrom(testExit, 32)) {
+		t.Errorf("the route to the old exit was left\n%s", describeRoutes(physical))
+	}
+	configuredForIPv4Alone(t, luid)
+	if w := watching(); w == nil || w != before || !w.noIPv6 {
+		t.Fatal("the tunnel is no longer watched as one without IPv6")
+	}
+
+	// The move wakes the watcher too. It has nothing to report yet.
+	select {
+	case err := <-lost:
+		t.Fatalf("reported lost while nothing else had IPv6: %v", err)
+	case <-time.After(watchSettle + watchRecheck + time.Second):
+	}
+	turnedUp.Store(true)
+	before.poke()
+	select {
+	case err := <-lost:
+		if want := "no tunnel IPv6; enabled on Ethernet 2"; err == nil || err.Error() != want {
+			t.Fatalf("reported %v, want %q", err, want)
+		}
+	case <-time.After(watchSettle + watchRecheck + 5*time.Second):
+		t.Fatal("IPv6 outside the switched tunnel was never reported")
 	}
 }
 

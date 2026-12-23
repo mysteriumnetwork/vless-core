@@ -36,10 +36,43 @@ type fakeEngine struct {
 	deaf bool
 	// What a Start that was not interrupted returns.
 	err error
+
+	// The configs Switch was given, in order.
+	switched []string
+	// One value per Switch, sent as it is entered.
+	switchEntered chan struct{}
+	// When set, Switch waits here: for a value, or for its context.
+	switchHold chan struct{}
+	// What a Switch that was not interrupted returns.
+	switchErr error
 }
 
 func newEngine() *fakeEngine {
-	return &fakeEngine{entered: make(chan struct{}, 8)}
+	return &fakeEngine{entered: make(chan struct{}, 8), switchEntered: make(chan struct{}, 8)}
+}
+
+func (e *fakeEngine) Switch(ctx context.Context, config string) error {
+	e.mu.Lock()
+	e.switched = append(e.switched, config)
+	hold, err := e.switchHold, e.switchErr
+	e.mu.Unlock()
+
+	e.switchEntered <- struct{}{}
+
+	if hold != nil {
+		select {
+		case <-hold:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return err
+}
+
+func (e *fakeEngine) switches() []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return append([]string(nil), e.switched...)
 }
 
 func (e *fakeEngine) Start(ctx context.Context, _ string, onLost func(error)) error {

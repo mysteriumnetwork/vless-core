@@ -7,7 +7,18 @@ why there are two namespaces.
 
 ## Unreleased
 
-Windows only; the Apple and Android cores are unchanged.
+The Windows core changes, and the Android one gains two calls. The Apple
+provider gains the switch in Swift, on the same `-10` core.
+
+* Apple: a `VLESS_SWITCH` app message moves the running tunnel to another
+  server without taking it down. The provider restarts Xray on the session's
+  SOCKS port and credentials behind the same utun and bridge, re-applies the
+  network settings so the new server leaves the tunnel's routes, and answers
+  `{"switched":true}` once the connect's probe passes. The port is kept from
+  anyone else meanwhile, and a stop does not wait for the lookup or the
+  settings. A failure is `{"error":…}`, with `"intact":true` when the old server
+  still carries the tunnel; without it the tunnel is up, carries nothing, and
+  has to be stopped and started.
 
 * Windows: the core runs as a Windows service, `MysteriumVPNVless`, and the
   plugin attaches to it over a named pipe instead of driving a child process
@@ -24,11 +35,24 @@ Windows only; the Apple and Android cores are unchanged.
   which waits for the service. Why the core could not start as a service is in
   the Application event log, under `MysteriumVPNVless`.
 * The greeting, `event=ready`, now carries the current `status`.
+* Windows: `cmd=switch` moves a running tunnel to another server without
+  taking it down, for a location change that lands on another gateway. Xray is
+  restarted with the new server behind the same adapter, routes and DNS rule,
+  and the exit's host route moves with it. The byte counters go on across it.
+  The answer is `event=switched` once the new server passes the connect's
+  probes, or an `event=error`, with `intact=true` when the old server still
+  carries the tunnel; without it the tunnel is up, carries nothing, and has to
+  be stopped and started.
+* Android and Windows: `PauseTun2Socks` and `ResumeTun2Socks` cut the bridge off
+  from the SOCKS port while Xray is replaced, and point it at the next one's.
+  Left alone, the bridge hands the session's credentials and traffic to
+  whatever takes the port in between. The Windows core does this for a switch.
 * Windows: Xray's SOCKS inbound gets a loopback port that UDP can bind as well
   as TCP. The port was checked for TCP alone, and Windows can reserve a port
   for UDP alone (Hyper-V, WinNAT, WSL and Docker reserve ranges per protocol),
   so a connect could fail with "listen udp 127.0.0.1:…: bind: An attempt was
-  made to access a socket in a way forbidden by its access permissions".
+  made to access a socket in a way forbidden by its access permissions". A
+  switch looks for its port before the old server is stopped.
 * Windows: a PC with IPv6 switched off through `DisabledComponents` connects.
   Its tunnel adapter gets no IPv6 interface, so assigning the tunnel's IPv6
   address failed every connect with "set addresses: Element not found". IPv6
@@ -36,7 +60,8 @@ Windows only; the Apple and Android cores are unchanged.
   either, so none can go around the tunnel; otherwise the connect fails and
   names the interface that has IPv6. A tunnel up without IPv6 is reported lost
   if IPv6 turns up elsewhere later, from a dock or a tethered phone say, and
-  the connect fails if Windows will not report such changes.
+  the connect fails if Windows will not report such changes. A switch to
+  another server keeps that watch.
 * Windows: a new adapter's IP interfaces get up to five seconds to appear. Its
   IPv6 is not waited for where `DisabledComponents` has it off, and a stop
   during the wait ends it. Configuration errors name the address family.

@@ -27,8 +27,8 @@ import (
 
 // Engine is the tunnel, as far as the protocol is concerned.
 //
-// Start and Stop are only ever called one at a time. Stats and Version can
-// arrive during either.
+// Start, Switch and Stop are only ever called one at a time. Stats and
+// Version can arrive during any of them.
 type Engine interface {
 	// Start brings a tunnel up and returns once it carries traffic, or with
 	// an error once it has undone whatever it did. It gives up early when ctx
@@ -37,11 +37,26 @@ type Engine interface {
 	// onLost is how a tunnel that later goes away on its own is reported. It
 	// may be called from any goroutine and does not block.
 	Start(ctx context.Context, config string, onLost func(error)) error
+	// Switch moves a running tunnel to the server in config without taking
+	// it down: what the system sees of the tunnel stays, and only the proxy
+	// behind it is replaced. It returns once the new server carries traffic.
+	// On an error the tunnel is left up carrying nothing, until it is
+	// stopped, unless the error is [Intact]: the old server then still
+	// carries it. It gives up early when ctx is cancelled.
+	Switch(ctx context.Context, config string) error
 	// Stop tears everything down. Safe to call when nothing is up.
 	Stop()
 	Stats() (uplink, downlink int64)
 	Version() string
 }
+
+// Intact marks the error of a switch that failed before it touched the
+// tunnel.
+func Intact(err error) error { return &intactError{err} }
+
+type intactError struct{ error }
+
+func (e *intactError) Unwrap() error { return e.error }
 
 const (
 	// Configs run to a few KB, and percent-encoding inflates them further.
@@ -187,6 +202,9 @@ type loop struct {
 	// stop landing inside a start would leave it set.
 	running    bool
 	generation uint64
+	// A switch failed with the old server already gone. The tunnel carries
+	// nothing until it is stopped or a later switch goes through.
+	stranded bool
 
 	// The reader's way in to a start the worker is inside of.
 	cancelMu sync.Mutex
@@ -491,7 +509,7 @@ func (l *loop) read(c *client, in io.Reader) {
 
 		id := fields["id"]
 		switch fields["cmd"] {
-		case "start":
+		case "start", "switch":
 			l.enqueue(c, fields, false)
 
 		case "stop":
@@ -591,9 +609,33 @@ func (l *loop) handle(req request) {
 	switch req.fields["cmd"] {
 	case "start":
 		l.start(req, id)
+	case "switch":
+		l.switchServer(req, id)
 	case "stop":
 		l.stop()
 		l.reply(req.from, id, wire.Fields{"event": "stopped"})
+	}
+}
+
+// cancellable is the context a start or a switch runs under, published so
+// that a stop read meanwhile can call it off. release unpublishes it.
+func (l *loop) cancellable(req request) (ctx context.Context, release func()) {
+	ctx, cancel := context.WithCancel(context.Background())
+	l.cancelMu.Lock()
+	l.cancel = cancel
+	l.cancelMu.Unlock()
+
+	// A stop read while this request was still queued found nothing to
+	// cancel. Checked after the cancel is published, so one arriving now
+	// finds it.
+	if l.closing.Load() || req.seq < l.stopSeq.Load() {
+		cancel()
+	}
+	return ctx, func() {
+		l.cancelMu.Lock()
+		l.cancel = nil
+		l.cancelMu.Unlock()
+		cancel()
 	}
 }
 
@@ -612,22 +654,8 @@ func (l *loop) start(req request, id string) {
 		return
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	l.cancelMu.Lock()
-	l.cancel = cancel
-	l.cancelMu.Unlock()
-	defer func() {
-		l.cancelMu.Lock()
-		l.cancel = nil
-		l.cancelMu.Unlock()
-	}()
-
-	// A stop read while this start was still queued found nothing to cancel.
-	// Checked after the cancel is published, so one arriving now finds it.
-	if l.closing.Load() || req.seq < l.stopSeq.Load() {
-		cancel()
-	}
+	ctx, release := l.cancellable(req)
+	defer release()
 	if ctx.Err() != nil {
 		l.setStatus("disconnected")
 		return
@@ -659,8 +687,66 @@ func (l *loop) start(req request, id string) {
 	}
 
 	l.running = true
+	l.stranded = false
 	l.reply(req.from, id, wire.Fields{"event": "started"})
 	l.setStatus("connected")
+}
+
+// switchServer moves the running tunnel to another server.
+//
+// No status is reported, before or after: to the system the tunnel never goes
+// away, and a status in between would read to the app as a drop. Apps see
+// their connections fail while the proxy is replaced, rather than leave by the
+// machine's own address.
+func (l *loop) switchServer(req request, id string) {
+	if !l.running {
+		l.reply(req.from, id, wire.Fields{"event": "error", "message": "no tunnel to switch"})
+		return
+	}
+	config := req.fields["config"]
+	if config == "" {
+		l.switchFailed(req, id, Intact(errors.New("no config")))
+		return
+	}
+
+	ctx, release := l.cancellable(req)
+	defer release()
+	if ctx.Err() != nil {
+		// A stop is next, and it answers for the tunnel.
+		return
+	}
+
+	err := l.engine.Switch(ctx, config)
+	if ctx.Err() != nil {
+		// Called off by a stop, whatever Switch returned, as with a start.
+		return
+	}
+	if err != nil {
+		l.switchFailed(req, id, err)
+		return
+	}
+	l.stranded = false
+	l.reply(req.from, id, wire.Fields{"event": "switched"})
+}
+
+// switchFailed tells whoever asked for a switch that it did not happen, and
+// with intact=true that the tunnel still carries traffic through the server it
+// had.
+//
+// Left running either way, not taken down: the tunnel still holds the
+// machine's traffic, and taking it down would send that traffic out by the
+// real address. Whoever asked decides what follows. Without intact that is a
+// stop and then a start: a lookup for the next server would go into the tunnel
+// that carries nothing.
+func (l *loop) switchFailed(req request, id string, err error) {
+	fields := wire.Fields{"event": "error", "message": err.Error()}
+	var intact *intactError
+	if !errors.As(err, &intact) {
+		l.stranded = true
+	} else if !l.stranded {
+		fields["intact"] = "true"
+	}
+	l.reply(req.from, id, fields)
 }
 
 func (l *loop) stop() {

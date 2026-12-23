@@ -17,8 +17,6 @@ import (
 
 	"golang.org/x/sys/windows/registry"
 	"golang.zx2c4.com/wireguard/windows/tunnel/winipcfg"
-
-	"github.com/mysteriumnetwork/vless-core/xray-mobile/internal/loopback"
 )
 
 // The readiness check that goes through the adapter, run against everything
@@ -105,15 +103,6 @@ func gateConfig(t *testing.T, upstream netip.AddrPort, socksPort int, user, pass
 	return prepared
 }
 
-func freeLoopbackPort(t *testing.T) int {
-	t.Helper()
-	port, err := loopback.FreePort()
-	if err != nil {
-		t.Fatalf("find a free port: %v", err)
-	}
-	return port
-}
-
 func secret(t *testing.T) string {
 	t.Helper()
 	var raw [8]byte
@@ -131,7 +120,7 @@ func bringUp(t *testing.T, bridgePass func(real string) string) {
 	requireElevated(t)
 
 	upstream := localUpstream(t)
-	port := freeLoopbackPort(t)
+	port := freePort(t)
 	user, pass := secret(t), secret(t)
 
 	if err := Start(gateConfig(t, upstream, port, user, pass)); err != nil {

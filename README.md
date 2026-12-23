@@ -138,6 +138,24 @@ excluded is discarded by the bridge, so pinning, excluded routes and IPv6
 filtering must change together; invalid pinned addresses fail startup
 explicitly.
 
+The app can move a running tunnel to another server with a `VLESS_SWITCH` app
+message: that line, a newline, then the new Xray config. The provider resolves
+the new server while the old one still carries traffic, stops Xray, re-applies
+the network settings so the new server's addresses leave the tunnel's routes
+and the old one's return to it, starts Xray on the session's SOCKS port and
+credentials, and runs the connect's probe. The utun and the bridge stay up
+throughout, so traffic in between is captured and fails rather than leaving
+outside the tunnel. The bridge dials that port with the session's credentials
+whether or not Xray is there, so the provider keeps the port bound until the
+next Xray has it. A stop does not wait for the lookup or the settings.
+
+The reply is `{"switched":true}` or `{"error":"…"}`. An error with
+`"intact":true` came before the old server was stopped, and the tunnel still
+carries traffic through it. Without it the tunnel is up and carries nothing,
+and the way out is to stop it and start it again: another switch may have to
+look its server up through that tunnel. An older provider answers nil, which
+the plugin reads as "cannot switch".
+
 The provider resolves with `AF_UNSPEC` and `AI_ADDRCONFIG` and prefers IPv4
 whenever the network has it, so ordinary networks behave as described above.
 An IPv6-only (NAT64/DNS64) network reports no IPv4, and the resolver returns a
@@ -266,6 +284,25 @@ it only while nothing else on the machine has IPv6 either: otherwise the
 connect fails naming an interface that has some, and IPv6 that turns up
 elsewhere later is reported as the tunnel lost. Such a tunnel is not brought
 up where the core cannot register to be told of that.
+
+`cmd=switch` moves a running tunnel to another server without taking it down.
+The adapter, its routes and the DNS rule stay, and so does the watch on them,
+IPv6 outside a tunnel without it included; Xray is restarted with the new
+server, the exit's host route is moved to it, and the core answers
+`event=switched` once the same probes a connect runs have passed. While Xray is
+down, apps' connections fail inside the tunnel instead of leaving by the
+machine's own address. Its SOCKS port is then free for anything on the machine
+to take, so the bridge is cut off from it first, which ends the connections it
+carried, and is then pointed at the port and the credentials of the next Xray.
+The byte counters go on from where they were. No status is reported either side
+of it.
+
+A failed switch is an `event=error` to the client that asked, and does not take
+the tunnel down. With `intact=true` it failed before the old server was
+stopped, and the tunnel still carries traffic through it. Without it the tunnel
+carries nothing, and the way out is a `cmd=stop` and then a `cmd=start`.
+Another switch is not: the DNS rule sends the lookup for its server into the
+tunnel that carries nothing.
 
 `internal/control` is the protocol, the ordering of starts and stops, and the
 clients coming and going, and is tested on every platform. The files ending `_windows.go` are tested by the
