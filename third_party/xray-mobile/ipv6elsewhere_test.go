@@ -187,3 +187,27 @@ func TestDisabledComponentsSaysWhetherTheAdapterCanHaveIPv6(t *testing.T) {
 		}
 	}
 }
+
+// The registry says IPv6 is off as soon as it is set, and Windows only after a
+// restart. Until then the machine's interfaces keep their IPv6, and a new
+// adapter gets its own.
+func TestDisabledComponentsTookEffectOnlyWhereNoInterfaceKeepsIPv6(t *testing.T) {
+	tests := []struct {
+		name       string
+		interfaces []uint64
+		took       bool
+	}{
+		{"loopback alone", []uint64{testLoopbackLUID}, true},
+		{"no IPv6 stack at all", nil, true},
+		// Whatever is on it: the connect can be refused for that, but not
+		// because the adapter's IPv6 is late.
+		{"a transition tunnel", []uint64{testLoopbackLUID, testTeredoLUID}, true},
+		{"set, and not restarted since", []uint64{testLoopbackLUID, testTeredoLUID, testEthernetLUID}, false},
+		{"the tunnel adapter's own", []uint64{testLoopbackLUID, testTunLUID}, true},
+	}
+	for _, tt := range tests {
+		if got := ipv6OffTookEffect(testTunLUID, tt.interfaces); got != tt.took {
+			t.Errorf("%s: ipv6OffTookEffect = %v, want %v", tt.name, got, tt.took)
+		}
+	}
+}

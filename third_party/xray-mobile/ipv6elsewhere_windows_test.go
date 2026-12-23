@@ -47,18 +47,19 @@ func TestTheMachinesIPv6IsRead(t *testing.T) {
 }
 
 // fakeMachineIPv6 has the machine say, until the test ends, that
-// DisabledComponents is [disabledComponents] and that [elsewhere] is the IPv6
-// it has outside the tunnel.
-func fakeMachineIPv6(t *testing.T, disabledComponents uint32, elsewhere func() error) {
+// DisabledComponents is [disabledComponents], that [elsewhere] is the IPv6 it
+// has outside the tunnel, and that IPv6 is enabled on [interfaces].
+func fakeMachineIPv6(t *testing.T, disabledComponents uint32, elsewhere func() error, interfaces ...uint64) {
 	t.Helper()
 	netMu.Lock()
-	realElsewhere, realDisabled := ipv6ElsewhereOnMachine, ipv6DisabledComponents
+	realElsewhere, realInterfaces, realDisabled := ipv6ElsewhereOnMachine, ipv6InterfacesOnMachine, ipv6DisabledComponents
 	ipv6ElsewhereOnMachine = func(winipcfg.LUID) error { return elsewhere() }
+	ipv6InterfacesOnMachine = func() ([]uint64, error) { return interfaces, nil }
 	ipv6DisabledComponents = func() uint32 { return disabledComponents }
 	netMu.Unlock()
 	t.Cleanup(func() {
 		netMu.Lock()
-		ipv6ElsewhereOnMachine, ipv6DisabledComponents = realElsewhere, realDisabled
+		ipv6ElsewhereOnMachine, ipv6InterfacesOnMachine, ipv6DisabledComponents = realElsewhere, realInterfaces, realDisabled
 		netMu.Unlock()
 	})
 }
@@ -220,6 +221,45 @@ func TestTheAdaptersIPv6IsWaitedForUnlessItIsOff(t *testing.T) {
 		t.Errorf("gave up on the adapter's IPv6 after %s, short of %s", took, ipInterfaceWait)
 	}
 	configuredForIPv4Alone(t, luid)
+}
+
+// A connect that will be refused is refused at once: a transition tunnel keeps
+// its IPv6 under DisabledComponents, and the adapter's is not coming.
+func TestARefusalWhereIPv6IsOffIsNotWaitedFor(t *testing.T) {
+	fakeMachineIPv6(t, 0xff, func() error { return errors.New("address on Teredo") }, testLoopbackLUID, testTeredoLUID)
+	_, luid := openAdapterWithoutIPv6(t)
+
+	started := time.Now()
+	err := ConfigureTun(context.Background(), testTunConfig())
+	if err == nil || err.Error() != "no tunnel IPv6; address on Teredo" {
+		t.Fatalf("ConfigureTun = %v, want it refused for the address on Teredo", err)
+	}
+	if took := time.Since(started); took >= ipInterfaceWait/2 {
+		t.Errorf("took %s to refuse", took)
+	}
+	if _, err := luid.IPAddress(testTunAddress4.Addr()); err == nil {
+		t.Error("the refused adapter was given its address")
+	}
+}
+
+// DisabledComponents set and Windows not restarted since: everything still has
+// IPv6, and a new adapter gets its own, if a moment after its IPv4. Refusing
+// it before then would fail a connect that works.
+func TestTheAdaptersIPv6IsWaitedForUntilDisabledComponentsTakesEffect(t *testing.T) {
+	fakeMachineIPv6(t, 0xff, func() error { return errors.New("enabled on Ethernet") }, testLoopbackLUID, testEthernetLUID)
+	_, luid := openAdapterWithoutIPv6(t)
+
+	started := time.Now()
+	_, has6, err := awaitIPInterfaces(context.Background(), luid, true)
+	if err != nil {
+		t.Fatalf("wait for the IP interfaces: %v", err)
+	}
+	if has6 {
+		t.Fatal("the adapter has an IPv6 interface with IPv6 unbound")
+	}
+	if took := time.Since(started); took < ipInterfaceWait {
+		t.Errorf("gave up on the adapter's IPv6 after %s, short of %s", took, ipInterfaceWait)
+	}
 }
 
 // A stop that comes during the wait ends it rather than waiting it out, and

@@ -379,14 +379,15 @@ func ipVersion(v6 bool) string {
 // What the machine says about its IPv6, as variables only so that tests can
 // stand in for it. Replaced under netMu.
 var (
-	ipv6ElsewhereOnMachine = machineIPv6Elsewhere
-	ipv6DisabledComponents = readDisabledComponents
+	ipv6ElsewhereOnMachine  = machineIPv6Elsewhere
+	ipv6InterfacesOnMachine = readIPv6Interfaces
+	ipv6DisabledComponents  = readDisabledComponents
 )
 
 // awaitIPInterfaces waits for TCP/IP to bind to the adapter, and reports which
-// families it did. IPv6 is not waited for once DisabledComponents has it off
-// and nothing else has any: it is not coming. The registry alone cannot say
-// so, as a change to it waits for a restart.
+// families it did. IPv6 is not waited for where DisabledComponents has it off:
+// it is not coming, whether the tunnel then goes without it or is refused. The
+// registry alone cannot say so, as a change to it waits for a restart.
 func awaitIPInterfaces(ctx context.Context, luid winipcfg.LUID, want6 bool) (has4, has6 bool, err error) {
 	off := want6 && ipv6SwitchedOff(ipv6DisabledComponents())
 	deadline := time.Now().Add(ipInterfaceWait)
@@ -396,7 +397,7 @@ func awaitIPInterfaces(ctx context.Context, luid winipcfg.LUID, want6 bool) (has
 		_, err4 := luid.IPInterface(windows.AF_INET)
 		_, err6 := luid.IPInterface(windows.AF_INET6)
 		has4, has6 = err4 == nil, err6 == nil
-		settled := has4 && (!want6 || has6 || (off && ipv6ElsewhereOnMachine(luid) == nil))
+		settled := has4 && (!want6 || has6 || (off && ipv6OffOnMachine(luid)))
 		if settled || !time.Now().Before(deadline) {
 			return has4, has6, nil
 		}
@@ -406,6 +407,13 @@ func awaitIPInterfaces(ctx context.Context, luid winipcfg.LUID, want6 bool) (has
 		case <-poll.C:
 		}
 	}
+}
+
+// ipv6OffOnMachine is [ipv6OffTookEffect] for this machine. Interfaces that
+// cannot be read do not show that it did.
+func ipv6OffOnMachine(tun winipcfg.LUID) bool {
+	interfaces, err := ipv6InterfacesOnMachine()
+	return err == nil && ipv6OffTookEffect(uint64(tun), interfaces)
 }
 
 // machineIPv6Elsewhere is [ipv6Elsewhere] for this machine. Tables that cannot
@@ -433,16 +441,27 @@ func readDisabledComponents() uint32 {
 	return uint32(value)
 }
 
+// readIPv6Interfaces is every interface IPv6 is enabled on.
+func readIPv6Interfaces() ([]uint64, error) {
+	rows, err := winipcfg.GetIPInterfaceTable(windows.AF_INET6)
+	if err != nil && !noIPv6Entries(err) {
+		return nil, fmt.Errorf("read IPv6 interfaces: %w", err)
+	}
+	var interfaces []uint64
+	for i := range rows {
+		interfaces = append(interfaces, uint64(rows[i].InterfaceLUID))
+	}
+	return interfaces, nil
+}
+
 func readIPv6State() (ipv6State, error) {
 	var state ipv6State
 
-	interfaces, err := winipcfg.GetIPInterfaceTable(windows.AF_INET6)
-	if err != nil && !noIPv6Entries(err) {
-		return state, fmt.Errorf("read IPv6 interfaces: %w", err)
+	interfaces, err := readIPv6Interfaces()
+	if err != nil {
+		return state, err
 	}
-	for i := range interfaces {
-		state.interfaces = append(state.interfaces, uint64(interfaces[i].InterfaceLUID))
-	}
+	state.interfaces = interfaces
 
 	addresses, err := winipcfg.GetUnicastIPAddressTable(windows.AF_INET6)
 	if err != nil && !noIPv6Entries(err) {

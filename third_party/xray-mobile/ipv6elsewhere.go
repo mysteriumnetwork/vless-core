@@ -56,7 +56,7 @@ func ipv6Elsewhere(tun uint64, state ipv6State, name func(uint64) string) error 
 		}
 	}
 	for _, luid := range state.interfaces {
-		if kind := ifType(luid); luid != tun && kind != ifTypeSoftwareLoopback && kind != ifTypeTunnel {
+		if luid != tun && ifTakesDisabledComponents(luid) {
 			return fmt.Errorf("enabled on %s", name(luid))
 		}
 	}
@@ -71,9 +71,29 @@ func noIPv6Error(reason error) error {
 }
 
 // ipv6SwitchedOff reports whether a DisabledComponents value keeps IPv6 off
-// the tunnel adapter for good. Changing it takes a restart.
+// the tunnel adapter for good. Changing it takes a restart; see
+// [ipv6OffTookEffect].
 func ipv6SwitchedOff(disabledComponents uint32) bool {
 	return disabledComponents&disabledComponentsNonTunnel != 0
+}
+
+// ipv6OffTookEffect reports whether [interfaces], the ones IPv6 is enabled on,
+// are what a DisabledComponents with IPv6 off leaves. IPv6 on any other means
+// the value still waits for a restart, so the adapter [tun] can get its own.
+func ipv6OffTookEffect(tun uint64, interfaces []uint64) bool {
+	for _, luid := range interfaces {
+		if luid != tun && ifTakesDisabledComponents(luid) {
+			return false
+		}
+	}
+	return true
+}
+
+// ifTakesDisabledComponents reports whether bit 0x10 takes IPv6 off the
+// interface: it does off all but loopback and the transition tunnels.
+func ifTakesDisabledComponents(luid uint64) bool {
+	kind := ifType(luid)
+	return kind != ifTypeSoftwareLoopback && kind != ifTypeTunnel
 }
 
 func ifType(luid uint64) uint16 { return uint16(luid >> 48) }
