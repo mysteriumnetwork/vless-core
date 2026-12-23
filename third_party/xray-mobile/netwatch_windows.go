@@ -36,6 +36,12 @@ const (
 // Guarded by netMu.
 var watch *tunWatch
 
+// Variables only so that tests can make them fail. Replaced under netMu.
+var (
+	registerRouteChange     = winipcfg.RegisterRouteChangeCallback
+	registerInterfaceChange = winipcfg.RegisterInterfaceChangeCallback
+)
+
 type tunWatch struct {
 	luid winipcfg.LUID
 	// Configured without IPv6, which holds only while nothing else has any.
@@ -49,10 +55,13 @@ type tunWatch struct {
 	interfaces *winipcfg.InterfaceChangeCallback
 }
 
-// startWatchLocked is best effort. A tunnel without a watcher is the tunnel
-// every release before this one had, so failing to register is said on stderr
-// and nothing more.
-func startWatchLocked(luid winipcfg.LUID, noIPv6 bool, onLost func(error)) {
+// startWatchLocked is best effort for a tunnel with IPv6. Without a watcher it
+// is the tunnel every release before this one had, so failing to register is
+// said on stderr and nothing more.
+//
+// One without IPv6 is safe only while it is watched, so there any failure is
+// returned, with nothing left registered.
+func startWatchLocked(luid winipcfg.LUID, noIPv6 bool, onLost func(error)) error {
 	stopWatchLocked()
 
 	w := &tunWatch{
@@ -63,23 +72,35 @@ func startWatchLocked(luid winipcfg.LUID, noIPv6 bool, onLost func(error)) {
 		done:   make(chan struct{}),
 	}
 
-	var err error
-	w.routes, err = winipcfg.RegisterRouteChangeCallback(
-		func(winipcfg.MibNotificationType, *winipcfg.MibIPforwardRow2) { w.poke() })
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "vless_core: not watching routes: %v\n", err)
+	var failed error
+	registered := func(what string, err error) {
+		if err == nil {
+			return
+		}
+		fmt.Fprintf(os.Stderr, "vless_core: not watching %s: %v\n", what, err)
+		if failed == nil {
+			failed = fmt.Errorf("watch %s: %w", what, err)
+		}
 	}
-	w.interfaces, err = winipcfg.RegisterInterfaceChangeCallback(
+	var err error
+	w.routes, err = registerRouteChange(
+		func(winipcfg.MibNotificationType, *winipcfg.MibIPforwardRow2) { w.poke() })
+	registered("routes", err)
+	w.interfaces, err = registerInterfaceChange(
 		func(winipcfg.MibNotificationType, *winipcfg.MibIPInterfaceRow) { w.poke() })
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "vless_core: not watching interfaces: %v\n", err)
+	registered("interfaces", err)
+
+	if noIPv6 && failed != nil {
+		w.unregister()
+		return failed
 	}
 	if w.routes == nil && w.interfaces == nil {
-		return
+		return nil
 	}
 
 	watch = w
 	go w.run()
+	return nil
 }
 
 func stopWatchLocked() {
@@ -89,10 +110,14 @@ func stopWatchLocked() {
 	}
 	watch = nil
 	close(w.done)
-	// Unregister waits for callbacks already running. They only ever poke,
-	// which cannot block, so this is safe with the lock held. The goroutine
-	// is not waited for: it may be waiting for this same lock, and finds
-	// itself replaced once it has it.
+	// The goroutine is not waited for: it may be waiting for this same lock,
+	// and finds itself replaced once it has it.
+	w.unregister()
+}
+
+// unregister waits for callbacks already running. They only ever poke, which
+// cannot block, so this is safe with the lock held.
+func (w *tunWatch) unregister() {
 	if w.routes != nil {
 		_ = w.routes.Unregister()
 	}

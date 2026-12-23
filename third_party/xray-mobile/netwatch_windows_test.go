@@ -3,6 +3,7 @@ package XRay
 import (
 	"errors"
 	"net/netip"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -58,9 +59,12 @@ func TestTheWatcherReportsALostAdapter(t *testing.T) {
 	lost := make(chan error, 1)
 
 	netMu.Lock()
-	startWatchLocked(noSuchAdapter, false, func(err error) { lost <- err })
+	err := startWatchLocked(noSuchAdapter, false, func(err error) { lost <- err })
 	w := watch
 	netMu.Unlock()
+	if err != nil {
+		t.Fatalf("start the watcher: %v", err)
+	}
 	if w == nil {
 		t.Fatal("no change notification could be registered")
 	}
@@ -89,9 +93,12 @@ func TestTheWatcherSaysNothingAboutAHealthyAdapter(t *testing.T) {
 	lost := make(chan error, 1)
 
 	netMu.Lock()
-	startWatchLocked(luid, false, func(err error) { lost <- err })
+	err := startWatchLocked(luid, false, func(err error) { lost <- err })
 	w := watch
 	netMu.Unlock()
+	if err != nil {
+		t.Fatalf("start the watcher: %v", err)
+	}
 	if w == nil {
 		t.Fatal("no change notification could be registered")
 	}
@@ -135,9 +142,12 @@ func TestTheWatcherReportsIPv6TurningUpOutsideATunnelWithoutIt(t *testing.T) {
 	lost := make(chan error, 1)
 
 	netMu.Lock()
-	startWatchLocked(luid, true, func(err error) { lost <- err })
+	err := startWatchLocked(luid, true, func(err error) { lost <- err })
 	w := watch
 	netMu.Unlock()
+	if err != nil {
+		t.Fatalf("start the watcher: %v", err)
+	}
 	if w == nil {
 		t.Fatal("no change notification could be registered")
 	}
@@ -163,6 +173,68 @@ func TestTheWatcherReportsIPv6TurningUpOutsideATunnelWithoutIt(t *testing.T) {
 		}
 	case <-time.After(watchSettle + watchRecheck + 5*time.Second):
 		t.Fatal("IPv6 outside the tunnel was never reported")
+	}
+}
+
+// fakeRegistration replaces how the watcher registers for changes until the
+// test ends.
+func fakeRegistration(t *testing.T, replace func()) {
+	t.Helper()
+	netMu.Lock()
+	routes, interfaces := registerRouteChange, registerInterfaceChange
+	replace()
+	netMu.Unlock()
+	t.Cleanup(func() {
+		netMu.Lock()
+		registerRouteChange, registerInterfaceChange = routes, interfaces
+		netMu.Unlock()
+	})
+}
+
+var errNotRegistered = errors.New("no notifications today")
+
+func noRouteChanges(func(winipcfg.MibNotificationType, *winipcfg.MibIPforwardRow2)) (*winipcfg.RouteChangeCallback, error) {
+	return nil, errNotRegistered
+}
+
+func noInterfaceChanges(func(winipcfg.MibNotificationType, *winipcfg.MibIPInterfaceRow)) (*winipcfg.InterfaceChangeCallback, error) {
+	return nil, errNotRegistered
+}
+
+// Each kind of change is one that IPv6 can turn up by, so a tunnel without it
+// needs them all. One with it does as it did before there was a watcher.
+func TestOnlyATunnelWithoutIPv6NeedsItsWatcher(t *testing.T) {
+	luid := physicalInterface(t)
+	tests := []struct {
+		name string
+		fail func()
+		want string
+	}{
+		{"routes", func() { registerRouteChange = noRouteChanges }, "watch routes: "},
+		{"interfaces", func() { registerInterfaceChange = noInterfaceChanges }, "watch interfaces: "},
+		{"all of them", func() {
+			registerRouteChange = noRouteChanges
+			registerInterfaceChange = noInterfaceChanges
+		}, "watch routes: "},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeRegistration(t, tt.fail)
+			netMu.Lock()
+			defer netMu.Unlock()
+			defer stopWatchLocked()
+
+			if err := startWatchLocked(luid, false, nil); err != nil {
+				t.Errorf("a tunnel with IPv6 was refused: %v", err)
+			}
+			err := startWatchLocked(luid, true, nil)
+			if !errors.Is(err, errNotRegistered) || !strings.HasPrefix(err.Error(), tt.want) {
+				t.Errorf("a tunnel without IPv6: %v, want %q and why", err, tt.want)
+			}
+			if watch != nil {
+				t.Error("the refused watcher was left running")
+			}
+		})
 	}
 }
 

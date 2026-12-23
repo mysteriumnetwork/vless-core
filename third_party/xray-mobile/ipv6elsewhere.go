@@ -64,8 +64,9 @@ func ipv6Elsewhere(tun uint64, state ipv6State, name func(uint64) string) error 
 }
 
 // noIPv6Error is why a tunnel cannot go without IPv6: what [ipv6Elsewhere]
-// found, or that it cannot be ruled out. Short, as the app's analytics keep
-// 100 characters, 51 of which are what the app and the core put in front.
+// found, or that it cannot be ruled out or watched for. Short, as the app's
+// analytics keep 100 characters, 51 of which are what the app and the core put
+// in front.
 func noIPv6Error(reason error) error {
 	return fmt.Errorf("no tunnel IPv6; %w", reason)
 }

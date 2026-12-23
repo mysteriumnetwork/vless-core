@@ -79,8 +79,8 @@ type TunNetConfig struct {
 	//
 	// An adapter that gets no IPv6 interface, as with DisabledComponents, is
 	// configured without IPv6 only when nothing else on the machine has IPv6
-	// to fall through to, and the tunnel is reported lost if something gets
-	// some later. Otherwise ConfigureTun fails.
+	// to fall through to, and the machine can be watched for it: the tunnel is
+	// reported lost if something gets some later. Otherwise ConfigureTun fails.
 	Address6 netip.Prefix
 	// DNS servers published on the adapter. Queries to them are routed into
 	// the tunnel and answered by Xray's dns-out.
@@ -238,7 +238,10 @@ func ConfigureTun(ctx context.Context, cfg TunNetConfig) error {
 		}
 	}
 
-	startWatchLocked(luid, without6, cfg.OnLost)
+	if err := startWatchLocked(luid, without6, cfg.OnLost); err != nil {
+		unconfigureLocked(luid)
+		return noIPv6Error(err)
+	}
 	return nil
 }
 

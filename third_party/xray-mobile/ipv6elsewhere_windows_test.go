@@ -196,13 +196,46 @@ func TestAnAdapterWithoutIPv6GoesWithoutWhereIPv6IsOff(t *testing.T) {
 	netMu.Lock()
 	w := watch
 	netMu.Unlock()
-	if w != nil && !w.noIPv6 {
-		t.Error("the watcher was not told the tunnel has no IPv6")
+	if w == nil || !w.noIPv6 {
+		t.Error("the tunnel is not watched as one without IPv6")
 	}
 
 	if err := roundTrip(5 * time.Second); err != nil {
 		t.Fatalf("%v; the far side saw %d datagram(s) and answered %d\n%s",
 			err, far.seen.Load(), far.answered.Load(), describeRoutes(luid))
+	}
+}
+
+// Nothing would then say when IPv6 turns up outside the tunnel, so the connect
+// is refused, and what was configured by then is taken back.
+func TestATunnelWithoutIPv6IsRefusedWhenItCannotBeWatched(t *testing.T) {
+	physical := physicalInterface(t)
+	fakeMachineIPv6(t, 0xff, noIPv6Elsewhere)
+	fakeRegistration(t, func() { registerInterfaceChange = noInterfaceChanges })
+	_, luid := openAdapterWithoutIPv6(t)
+
+	cfg := testTunConfig()
+	cfg.ExitIP = testExit
+	err := ConfigureTun(context.Background(), cfg)
+	if !errors.Is(err, errNotRegistered) || !strings.HasPrefix(err.Error(), "no tunnel IPv6; watch interfaces: ") {
+		t.Fatalf("ConfigureTun = %v, want it refused for its watcher", err)
+	}
+
+	if _, err := luid.IPAddress(testTunAddress4.Addr()); err == nil {
+		t.Error("the refused adapter kept its address")
+	}
+	for _, route := range testRoutes {
+		if hasRoute(luid, route) {
+			t.Errorf("the refused adapter kept its %s route\n%s", route, describeRoutes(luid))
+		}
+	}
+	if exit := netip.PrefixFrom(testExit, 32); hasRoute(physical, exit) {
+		t.Errorf("the route to the exit was left on the machine\n%s", describeRoutes(physical))
+	}
+	netMu.Lock()
+	defer netMu.Unlock()
+	if watch != nil || exitRoute != nil {
+		t.Error("the refused tunnel is still kept track of")
 	}
 }
 
