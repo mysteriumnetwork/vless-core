@@ -234,7 +234,8 @@ attached: status events and the loss of the tunnel go to all of them, and what
 answers a request, an error included, only to the client that sent it. With no
 tunnel and nobody attached for 30 seconds, the service stops itself. Run by
 hand instead, the core speaks the same protocol over stdin and stdout and takes
-the tunnel down when stdin closes.
+the tunnel down when stdin closes. It refuses to start one while the service is
+running, since the two would share the adapter and the DNS policy.
 
 That rule is the one thing here that does harm when it outlives the process:
 left behind, nothing on the machine resolves. So:
@@ -249,9 +250,10 @@ left behind, nothing on the machine resolves. So:
   that is still in flight. The service asks for the preshutdown notice, for
   which Windows waits 10 seconds by default. Run by hand, a closed stdin and a
   console close do the same.
-- The core clears a leftover rule when it starts. The plugin does the same
-  when the app starts and when the service goes away under it, but only once
-  the service is stopped, so it never removes a live tunnel's rule.
+- The core clears a leftover rule when it starts, and the plugin when the app
+  starts and when the service goes away under it. A core run by hand and the
+  plugin do it only once the service is stopped, so neither removes a live
+  tunnel's rule.
 
 A killed core runs none of this. The plugin sets the service to restart after
 a crash, and the restarted core clears the rule on its way up.

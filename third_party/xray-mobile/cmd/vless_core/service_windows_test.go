@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"net"
 	"sync"
 	"testing"
@@ -14,9 +16,15 @@ import (
 // fakeEngine is a tunnel that only counts.
 type fakeEngine struct {
 	control.Engine
-	stops int
+	starts, stops int
 	// When set, Stop waits for it.
 	hold chan struct{}
+	err  error
+}
+
+func (e *fakeEngine) Start(context.Context, string, func(error)) error {
+	e.starts++
+	return e.err
 }
 
 func (e *fakeEngine) Stop() {
@@ -151,4 +159,55 @@ func TestAnIdleServiceSaysItIsStoppingBeforeItIsDone(t *testing.T) {
 		close(engine.hold)
 		m.expectExit()
 	})
+}
+
+func TestServiceRunning(t *testing.T) {
+	// Always there, and always running.
+	if running, err := serviceRunning("EventLog"); err != nil || !running {
+		t.Errorf("EventLog: got %v, %v, want running", running, err)
+	}
+	if running, err := serviceRunning("MysteriumVPNVlessNoSuchService"); err != nil || running {
+		t.Errorf("a service that does not exist: got %v, %v, want not running", running, err)
+	}
+}
+
+// Stop runs whenever a core started by hand ends, tunnel or not, and would
+// take the service's adapter and DNS policy for its own.
+func TestACoreStartedByHandLeavesTheServicesTunnelAlone(t *testing.T) {
+	inner := &fakeEngine{}
+	running := true
+	var queryErr error
+	hand := &byHand{Engine: inner, serviceRunning: func() (bool, error) { return running, queryErr }}
+	start := func() error { return hand.Start(t.Context(), "{}", func(error) {}) }
+
+	if err := start(); err == nil {
+		t.Error("started a tunnel over the service's")
+	}
+	hand.Stop()
+
+	running, queryErr = false, errors.New("cannot tell")
+	if err := start(); err == nil {
+		t.Error("started a tunnel without knowing whether the service has one")
+	}
+	hand.Stop()
+
+	running, queryErr = false, nil
+	inner.err = errors.New("no route to the exit")
+	if err := start(); err == nil {
+		t.Error("a failed start was reported as a success")
+	}
+	hand.Stop()
+	if inner.starts != 1 || inner.stops != 0 {
+		t.Fatalf("got %d starts and %d stops, want the one start that failed", inner.starts, inner.stops)
+	}
+
+	inner.err = nil
+	if err := start(); err != nil {
+		t.Fatal(err)
+	}
+	hand.Stop()
+	hand.Stop()
+	if inner.starts != 2 || inner.stops != 1 {
+		t.Fatalf("got %d starts and %d stops, want its own tunnel taken down once", inner.starts, inner.stops)
+	}
 }

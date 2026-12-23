@@ -15,7 +15,8 @@ Windows only; the Apple and Android cores are unchanged.
   a crash, Task Manager or a logoff no longer takes it down, and a restarted
   app is greeted with the current status. A service stop or a shutdown still
   takes it down, and a service with no tunnel and no client for 30 seconds
-  stops itself. Started by hand, the core keeps the stdin/stdout mode.
+  stops itself. Started by hand, the core keeps the stdin/stdout mode, but
+  leaves the adapter and the DNS policy alone while the service is running.
 * Windows: with several clients attached, status events and the loss of the
   tunnel go to all of them, and what answers a request only to its sender. One
   that stops reading holds up neither the others nor a disconnect.

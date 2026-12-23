@@ -3,6 +3,9 @@
 package main
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"net"
 	"time"
 
@@ -124,4 +127,65 @@ func (s service) Execute(
 			return false, 0
 		}
 	}
+}
+
+// serviceRunning is whether the service exists and is anything but stopped.
+// Starting and stopping count: it clears its own DNS policy on the way.
+func serviceRunning(name string) (bool, error) {
+	manager, err := windows.OpenSCManager(nil, nil, windows.SC_MANAGER_CONNECT)
+	if err != nil {
+		return false, fmt.Errorf("open the service manager: %w", err)
+	}
+	defer windows.CloseServiceHandle(manager)
+
+	namePointer, err := windows.UTF16PtrFromString(name)
+	if err != nil {
+		return false, err
+	}
+	handle, err := windows.OpenService(manager, namePointer, windows.SERVICE_QUERY_STATUS)
+	if errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("open the %s service: %w", name, err)
+	}
+	defer windows.CloseServiceHandle(handle)
+
+	var status windows.SERVICE_STATUS
+	if err := windows.QueryServiceStatus(handle, &status); err != nil {
+		return false, fmt.Errorf("query the %s service: %w", name, err)
+	}
+	return status.CurrentState != windows.SERVICE_STOPPED, nil
+}
+
+// byHand is the engine of a core that was not started as the service. The
+// adapter and the DNS policy it would use are the service's own, so it leaves
+// both alone unless the tunnel is its own.
+type byHand struct {
+	control.Engine
+	serviceRunning func() (bool, error)
+	// Whether there is a tunnel of this process's to take down.
+	up bool
+}
+
+func (b *byHand) Start(ctx context.Context, config string, onLost func(error)) error {
+	running, err := b.serviceRunning()
+	if err != nil {
+		return err
+	}
+	if running {
+		return fmt.Errorf("the core is already running as the %s service", serviceName)
+	}
+	// One that fails has undone whatever it did.
+	err = b.Engine.Start(ctx, config, onLost)
+	b.up = err == nil
+	return err
+}
+
+func (b *byHand) Stop() {
+	if !b.up {
+		return
+	}
+	b.Engine.Stop()
+	b.up = false
 }
