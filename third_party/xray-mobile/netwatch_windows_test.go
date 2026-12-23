@@ -238,9 +238,53 @@ func TestOnlyATunnelWithoutIPv6NeedsItsWatcher(t *testing.T) {
 				t.Errorf("a tunnel without IPv6: %v, want %q and why", err, tt.want)
 			}
 			if watch != nil {
-				t.Error("the refused watcher was left running")
+				t.Error("the refused watcher was left in place")
 			}
 		})
+	}
+}
+
+// A refused watcher is not kept, so nothing would unregister later what it
+// left registered.
+func TestARefusedWatcherIsToldOfNothingMore(t *testing.T) {
+	requireElevated(t)
+	luid := physicalInterface(t)
+	var told atomic.Int32
+	fakeRegistration(t, func() {
+		registerRouteChange = func(cb func(winipcfg.MibNotificationType, *winipcfg.MibIPforwardRow2)) (*winipcfg.RouteChangeCallback, error) {
+			return winipcfg.RegisterRouteChangeCallback(func(kind winipcfg.MibNotificationType, row *winipcfg.MibIPforwardRow2) {
+				told.Add(1)
+				cb(kind, row)
+			})
+		}
+		registerAddressChange = noAddressChanges
+	})
+
+	netMu.Lock()
+	defer netMu.Unlock()
+	defer stopWatchLocked()
+	toldOfARoute := func() bool {
+		t.Helper()
+		before := told.Load()
+		if err := addExitRouteLocked(testExit, 0); err != nil {
+			t.Fatalf("add a route: %v", err)
+		}
+		removeExitRouteLocked()
+		time.Sleep(time.Second)
+		return told.Load() != before
+	}
+
+	if err := startWatchLocked(luid, false, nil); err != nil {
+		t.Fatalf("start the watcher: %v", err)
+	}
+	if !toldOfARoute() {
+		t.Fatal("a running watcher was not told of a route")
+	}
+	if err := startWatchLocked(luid, true, nil); !errors.Is(err, errNotRegistered) {
+		t.Fatalf("start the watcher = %v, want it refused", err)
+	}
+	if toldOfARoute() {
+		t.Error("the refused watcher is still told of routes")
 	}
 }
 
