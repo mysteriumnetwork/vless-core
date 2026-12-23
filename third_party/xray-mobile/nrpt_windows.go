@@ -165,11 +165,13 @@ func createVolatileKey(parent registry.Key, name string) (registry.Key, error) {
 
 // ClearStaleDNSPolicy removes a rule left behind by a previous run.
 //
-// Nothing runs on the way out when the host app dies and the job object kills
-// the core, and this rule is the one piece of configuration that both outlives
-// the process and does harm on its own: left in place it sends every lookup on
-// the machine to a resolver only reachable through a tunnel that is gone.
-// Called at startup, before any tunnel exists.
+// Nothing runs on the way out when the core is killed, and this rule is the
+// one piece of configuration that both outlives the process and does harm on
+// its own: left in place it sends every lookup on the machine to a resolver
+// only reachable through a tunnel that is gone.
+//
+// Called at startup, before this process has a tunnel. The caller makes sure
+// that no other one does: the rule has one name, whoever installed it.
 func ClearStaleDNSPolicy() {
 	removeNRPT()
 }

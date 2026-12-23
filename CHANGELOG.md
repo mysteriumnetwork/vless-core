@@ -23,7 +23,14 @@ on the same `-10` core.
   a crash, Task Manager or a logoff no longer takes it down, and a restarted
   app is greeted with the current status. A service stop or a shutdown still
   takes it down, and a service with no tunnel and no client for 30 seconds
-  stops itself. Started by hand, the core keeps the stdin/stdout mode.
+  stops itself. Started by hand, the core keeps the stdin/stdout mode, but
+  leaves the adapter and the DNS policy alone while the service is running.
+* Windows: with several clients attached, status events and the loss of the
+  tunnel go to all of them, and what answers a request only to its sender. One
+  that stops reading holds up neither the others nor a disconnect.
+* Windows: a machine shutdown takes the tunnel down in the preshutdown phase,
+  which waits for the service. Why the core could not start as a service is in
+  the Application event log, under `MysteriumVPNVless`.
 * The greeting, `event=ready`, now carries the current `status`.
 * Windows: `cmd=switch` moves a running tunnel to another server without
   taking it down, for a location change that lands on another gateway. Xray is

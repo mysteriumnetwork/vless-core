@@ -241,10 +241,12 @@ SYSTEM and elevated administrators can open. The tunnel belongs to the service,
 not to the app: the app crashing, being ended from Task Manager or logging off
 leaves it up, as WireGuard's tunnel service does, and an app started again
 attaches and is greeted with the current status. Any number of clients can be
-attached; events go to all of them. With no tunnel and nobody attached for 30
-seconds, the service stops itself. Run by hand instead, the core speaks the
-same protocol over stdin and stdout and takes the tunnel down when stdin
-closes.
+attached: status events and the loss of the tunnel go to all of them, and what
+answers a request, an error included, only to the client that sent it. With no
+tunnel and nobody attached for 30 seconds, the service stops itself. Run by
+hand instead, the core speaks the same protocol over stdin and stdout and takes
+the tunnel down when stdin closes. It refuses to start one while the service is
+running, since the two would share the adapter and the DNS policy.
 
 That rule is the one thing here that does harm when it outlives the process:
 left behind, nothing on the machine resolves. So:
@@ -256,11 +258,13 @@ left behind, nothing on the machine resolves. So:
   shutdown with Fast Startup hibernates the kernel rather than ending it, and
   the key can be expected to come back with it.
 - A service stop and a shutdown take the tunnel down, and interrupt a start
-  that is still in flight. Run by hand, so do a closed stdin and a console
-  close.
-- The core clears a leftover rule when it starts. The plugin does the same
-  when the app starts and when the service goes away under it, but only once
-  the service is stopped, so it never removes a live tunnel's rule.
+  that is still in flight. The service asks for the preshutdown notice, for
+  which Windows waits 10 seconds by default. Run by hand, a closed stdin and a
+  console close do the same.
+- The core clears a leftover rule when it starts, and the plugin when the app
+  starts and when the service goes away under it. A core run by hand and the
+  plugin do it only once the service is stopped, so neither removes a live
+  tunnel's rule.
 
 A killed core runs none of this. The plugin sets the service to restart after
 a crash, and the restarted core clears the rule on its way up.

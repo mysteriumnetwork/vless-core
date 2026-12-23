@@ -15,7 +15,8 @@
 //   - Started by hand, over stdin/stdout, with the tunnel taken down when
 //     stdin closes. It then inherits its parent's token, and creating the
 //     adapter and writing routes need administrator rights, so a start
-//     refuses early and says so when the parent is not elevated.
+//     refuses early and says so when the parent is not elevated, or when the
+//     service is running: there is one adapter and one DNS policy to be had.
 //
 // The protocol itself, and the ordering of starts and stops, is
 // internal/control. This file is what a start and a stop do on Windows.
@@ -38,6 +39,7 @@ import (
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
+	"golang.org/x/sys/windows/svc/eventlog"
 
 	XRay "github.com/mysteriumnetwork/vless-core/xray-mobile"
 	"github.com/mysteriumnetwork/vless-core/xray-mobile/internal/control"
@@ -74,16 +76,31 @@ const (
 )
 
 func main() {
-	// Before anything else: a previous run that was killed leaves its DNS
-	// policy behind, and that policy points the whole machine at a resolver
-	// that is no longer reachable.
-	XRay.ClearStaleDNSPolicy()
-
-	if isService, err := svc.IsWindowsService(); err == nil && isService {
+	isService, err := svc.IsWindowsService()
+	if err != nil {
+		// Under the Service Control Manager the rest of this ends at once,
+		// with stdin closed, and this is all that says why.
+		report(fmt.Errorf("cannot tell whether this is a service, assuming it is not: %w", err))
+	}
+	if isService {
+		// Before anything else: a previous run that was killed leaves its DNS
+		// policy behind, and that policy points the whole machine at a
+		// resolver that is no longer reachable.
+		XRay.ClearStaleDNSPolicy()
 		if err := runService(); err != nil {
+			report(fmt.Errorf("run as a service: %w", err))
 			os.Exit(1)
 		}
 		return
+	}
+
+	// The same, unless the service is running: the policy is then its
+	// tunnel's. When that cannot be told it stays, since removing a live
+	// tunnel's policy leaks every lookup.
+	if running, err := serviceRunning(serviceName); err != nil {
+		report(fmt.Errorf("a leftover dns policy, if any, stays: %w", err))
+	} else if !running {
+		XRay.ClearStaleDNSPolicy()
 	}
 
 	// A closing console, a logoff and a shutdown arrive as SIGTERM, and
@@ -103,7 +120,23 @@ func main() {
 	}()
 
 	// Returns once stdin closes or the signal arrives, with the tunnel down.
-	control.Run(os.Stdin, os.Stdout, engine{}, interrupt)
+	control.Run(os.Stdin, os.Stdout, &byHand{
+		Engine:         engine{},
+		serviceRunning: func() (bool, error) { return serviceRunning(serviceName) },
+	}, interrupt)
+}
+
+// report leaves a failure where it can be found. Nothing reads a service's
+// stderr, hence the event log. The source is not registered, so the viewer
+// says it has no description for the event, and then shows this text.
+func report(failure error) {
+	fmt.Fprintln(os.Stderr, "vless_core:", failure)
+	log, err := eventlog.Open(serviceName)
+	if err != nil {
+		return
+	}
+	defer log.Close()
+	_ = log.Error(1, failure.Error())
 }
 
 // engine is the tunnel on Windows: Xray, the bridge to a wintun adapter, the
