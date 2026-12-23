@@ -113,7 +113,9 @@ jobs:
         env:
           # An adapter that cannot be created here is a failure, not a skip.
           VLESS_REQUIRE_WINTUN: "1"
-        run: go test -v ./...
+        # Past Go's default of 10 minutes: on the ARM runner each test that
+        # takes IPv6 off an adapter needs about one.
+        run: go test -v -timeout 20m ./...
 
       - name: Build the core
         working-directory: third_party/xray-mobile
@@ -154,7 +156,9 @@ jobs:
         env:
           # An adapter that cannot be created here is a failure, not a skip.
           VLESS_REQUIRE_WINTUN: "1"
-        run: go test -v ./...
+        # Past Go's default of 10 minutes: on the ARM runner each test that
+        # takes IPv6 off an adapter needs about one.
+        run: go test -v -timeout 20m ./...
 
       - name: Build the core
         working-directory: third_party/xray-mobile

@@ -42,8 +42,8 @@ import (
 	"golang.org/x/sys/windows/svc/eventlog"
 
 	XRay "github.com/mysteriumnetwork/vless-core/xray-mobile"
-	"github.com/mysteriumnetwork/vless-core/xray-mobile/internal/bridge"
 	"github.com/mysteriumnetwork/vless-core/xray-mobile/internal/control"
+	"github.com/mysteriumnetwork/vless-core/xray-mobile/internal/loopback"
 	"github.com/mysteriumnetwork/vless-core/xray-mobile/internal/traffic"
 )
 
@@ -206,7 +206,7 @@ func (e engine) Start(ctx context.Context, rawConfig string, onLost func(error))
 		return err
 	}
 
-	if err := XRay.ConfigureTun(XRay.TunNetConfig{
+	if err := XRay.ConfigureTun(ctx, XRay.TunNetConfig{
 		Address4: tunAddress4,
 		Address6: tunAddress6,
 		DNS:      tunDNS,
@@ -366,7 +366,7 @@ func prepare(ctx context.Context, rawConfig string) (proxyConfig, error) {
 
 	// After the lookup, which can take seconds: nothing holds the port until
 	// Xray does.
-	port, err := bridge.FreePort()
+	port, err := freePort()
 	if err != nil {
 		return proxyConfig{}, err
 	}
@@ -411,6 +411,21 @@ func resolveExit(ctx context.Context, server string) (netip.Addr, error) {
 		}
 	}
 	return netip.Addr{}, fmt.Errorf("%s has no ipv4 address", server)
+}
+
+// freePort finds a port that TCP and UDP can both bind, as the SOCKS inbound
+// takes both, and hands it straight back.
+//
+// Nobody holds it from here until Xray does. That is at once for a start. A
+// switch pauses the bridge, stops the old Xray and moves the exit's route
+// first, and fails with the tunnel empty if the port is taken by then. In
+// practice nothing else on the machine is bidding for loopback ports.
+func freePort() (int, error) {
+	port, err := loopback.FreePort()
+	if err != nil {
+		return 0, fmt.Errorf("reserve a loopback port: %w", err)
+	}
+	return port, nil
 }
 
 func credentials() (user, pass string, err error) {

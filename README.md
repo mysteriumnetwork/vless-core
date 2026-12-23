@@ -278,10 +278,16 @@ a crash, and the restarted core clears the rule on its way up.
 
 After a connect the core keeps the exit's host route on whatever the default
 route is now, so a change of network does not strand the tunnel, and reports
-the tunnel as lost if its adapter goes away.
+the tunnel as lost if its adapter goes away. On a PC with IPv6 switched off
+(`DisabledComponents`) the adapter gets no IPv6, and the tunnel goes without
+it only while nothing else on the machine has IPv6 either: otherwise the
+connect fails naming an interface that has some, and IPv6 that turns up
+elsewhere later is reported as the tunnel lost. Such a tunnel is not brought
+up where the core cannot register to be told of that.
 
 `cmd=switch` moves a running tunnel to another server without taking it down.
-The adapter, its routes and the DNS rule stay; Xray is restarted with the new
+The adapter, its routes and the DNS rule stay, and so does the watch on them,
+IPv6 outside a tunnel without it included; Xray is restarted with the new
 server, the exit's host route is moved to it, and the core answers
 `event=switched` once the same probes a connect runs have passed. While Xray is
 down, apps' connections fail inside the tunnel instead of leaving by the
