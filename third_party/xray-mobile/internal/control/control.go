@@ -10,12 +10,17 @@ package control
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/mysteriumnetwork/vless-core/xray-mobile/internal/wire"
 )
@@ -44,13 +49,21 @@ const (
 	// looks like a malformed request.
 	maxLineBytes = 4 * 1024 * 1024
 
-	// Only starts and stops wait here, and the plugin sends one at a time.
-	queueDepth = 16
+	// A client that stops reading fills its pipe. Past this it is dropped.
+	writeTimeout = 5 * time.Second
+
+	// How long clients get to read the last of their events once the loop is
+	// done. The tunnel is down by then, but whoever stopped us is waiting.
+	farewellTimeout = 2 * time.Second
+
+	// How long Serve waits before accepting again after a failed accept.
+	acceptRetry = 100 * time.Millisecond
 )
 
 type request struct {
 	// Position among the starts and stops, in the order they were read.
 	seq    uint64
+	from   *client
 	fields wire.Fields
 }
 
@@ -59,11 +72,115 @@ type lostTunnel struct {
 	err        error
 }
 
+// client is one reader of events.
+//
+// What it is sent is queued and written by a goroutine of its own, so one that
+// has stopped reading holds up neither the others nor a tunnel being taken
+// down.
+type client struct {
+	out io.Writer
+	// Set for a connection, which can stall and can be dropped. Stdout can
+	// do neither: writes to it that fail are ignored.
+	setDeadline func(time.Time) error
+	closer      io.Closer
+
+	mu      sync.Mutex
+	pending []string
+	// Nothing more is queued. What already was is still written.
+	ended bool
+	wake  chan struct{}
+	// Closed once there is nothing left to write, and the connection with it.
+	done chan struct{}
+}
+
+func newClient(out io.Writer) *client {
+	return &client{out: out, wake: make(chan struct{}, 1), done: make(chan struct{})}
+}
+
+func newConnClient(conn net.Conn) *client {
+	c := newClient(conn)
+	c.setDeadline = conn.SetWriteDeadline
+	c.closer = conn
+	return c
+}
+
+// write queues one line. It never blocks.
+func (c *client) write(line string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.ended {
+		return
+	}
+	c.pending = append(c.pending, line)
+	signal(c.wake)
+}
+
+func (c *client) end() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.ended = true
+	signal(c.wake)
+}
+
+func (c *client) close() {
+	if c.closer != nil {
+		_ = c.closer.Close()
+	}
+}
+
+// deliver writes what is queued, in order, until the client is ended or a
+// write to it fails, and then closes it. Its reader sees the close and
+// detaches it.
+func (c *client) deliver() {
+	defer close(c.done)
+	defer c.close()
+	for {
+		c.mu.Lock()
+		lines, ended := c.pending, c.ended
+		c.pending = nil
+		c.mu.Unlock()
+
+		for _, line := range lines {
+			if c.setDeadline != nil {
+				_ = c.setDeadline(time.Now().Add(writeTimeout))
+			}
+			if _, err := io.WriteString(c.out, line); err != nil && c.closer != nil {
+				c.end()
+				return
+			}
+		}
+		if ended {
+			return
+		}
+		if len(lines) == 0 {
+			<-c.wake
+		}
+	}
+}
+
 type loop struct {
 	engine Engine
 
-	outMu sync.Mutex
-	out   *bufio.Writer
+	// Who hears events, and the status a newcomer is greeted with. One lock
+	// for both, so a client attaching mid-transition sees each status
+	// exactly once: in its greeting or as an event, never both or neither.
+	clientsMu  sync.Mutex
+	clients    map[*client]struct{}
+	status     string
+	clientWake chan struct{}
+	// Set once the loop is on its way out. Whoever comes after is turned
+	// away, not greeted by a loop that will not serve them.
+	leaving bool
+
+	// Numbers starts and stops and queues them in one step, so the order
+	// they are numbered in is the order they are queued in, whichever
+	// client sent them. A list and a wake rather than a channel: a full one
+	// would hold the lock, and with it the next client's stop.
+	queueMu     sync.Mutex
+	queue       []request
+	seq         uint64
+	queueClosed bool
+	queueWake   chan struct{}
 
 	// Touched only by the goroutine that runs commands, which is what
 	// serialises start and stop: Xray keeps one package-wide instance, and a
@@ -88,6 +205,17 @@ type loop struct {
 	lostWake chan struct{}
 }
 
+func newLoop(engine Engine) *loop {
+	return &loop{
+		engine:     engine,
+		clients:    make(map[*client]struct{}),
+		status:     "disconnected",
+		clientWake: make(chan struct{}, 1),
+		queueWake:  make(chan struct{}, 1),
+		lostWake:   make(chan struct{}, 1),
+	}
+}
+
 // Run serves commands from in until it is closed or interrupt fires, then
 // takes down whatever is up and returns.
 //
@@ -95,20 +223,20 @@ type loop struct {
 // is ending. Either way nothing is left to drive the tunnel, and the machine
 // must not stay routed into it.
 func Run(in io.Reader, out io.Writer, engine Engine, interrupt <-chan struct{}) {
-	l := &loop{
-		engine:   engine,
-		out:      bufio.NewWriter(out),
-		lostWake: make(chan struct{}, 1),
-	}
+	l := newLoop(engine)
+	c := newClient(out)
+	l.attach(c)
 
-	l.emit(wire.Fields{"event": "ready", "version": engine.Version()})
+	// Never waits on a start: that is the point of it being separate from
+	// the goroutine that runs one.
+	go func() {
+		defer l.shut()
+		l.read(c, in)
+	}()
 
-	queue := make(chan request, queueDepth)
-	go l.read(in, queue)
-
-	// Its own goroutine, because the loop below is inside the start for as
-	// long as a start takes, and that is exactly when an interrupt has to
-	// get through.
+	// Its own goroutine, because the worker is inside the start for as long
+	// as a start takes, and that is exactly when an interrupt has to get
+	// through.
 	done := make(chan struct{})
 	defer close(done)
 	go func() {
@@ -119,17 +247,131 @@ func Run(in io.Reader, out io.Writer, engine Engine, interrupt <-chan struct{}) 
 		}
 	}()
 
+	l.serve(interrupt, 0, nil)
+	l.dismissClients()
+}
+
+// Serve is [Run] for a host that outlives its clients: a Windows service,
+// which the app attaches to over a named pipe and can leave at any moment,
+// including by crashing.
+//
+// The tunnel belongs to the loop rather than to the client that started it,
+// so a client going away changes nothing. Any number can be attached. Each is
+// greeted with the current status and told of every change to it, and of a
+// tunnel that was lost. What answers a request, an error included, goes only
+// to the client that sent it.
+//
+// It returns once quit is closed, which takes the tunnel down, or, when idle
+// is positive, once that long has passed with no tunnel and no client. In
+// the second case leaving, if not nil, is called first, before any client is
+// turned away: one that is will look at what the host says of itself, to know
+// whether to wait and start it again. It must not call back into the loop.
+func Serve(
+	listener net.Listener,
+	engine Engine,
+	quit <-chan struct{},
+	idle time.Duration,
+	leaving func(),
+) {
+	l := newLoop(engine)
+
+	var readers sync.WaitGroup
+	var stopping atomic.Bool
+	accepting := make(chan struct{})
+	go func() {
+		defer close(accepting)
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				if stopping.Load() || errors.Is(err, net.ErrClosed) {
+					return
+				}
+				// A pipe instance that could not be made is no reason to
+				// stop taking clients for the rest of the tunnel's life.
+				time.Sleep(acceptRetry)
+				continue
+			}
+			c := newConnClient(conn)
+			if !l.attach(c) {
+				c.close()
+				continue
+			}
+			readers.Add(1)
+			go func() {
+				defer readers.Done()
+				l.read(c, conn)
+				l.detach(c)
+				c.close()
+				<-c.done
+			}()
+		}
+	}()
+
+	served := make(chan struct{})
+	go func() {
+		select {
+		case <-quit:
+			l.turnAway()
+			l.shut()
+		case <-served:
+		}
+	}()
+
+	l.serve(nil, idle, leaving)
+	close(served)
+
+	stopping.Store(true)
+	_ = listener.Close()
+	<-accepting
+	l.dismissClients()
+	readers.Wait()
+}
+
+// serve runs starts, stops and losses until the queue is closed, interrupt
+// fires or the loop has been idle for idle, then takes down whatever is up.
+func (l *loop) serve(interrupt <-chan struct{}, idle time.Duration, leaving func()) {
+	var idleTimer *time.Timer
+	defer func() {
+		if idleTimer != nil {
+			idleTimer.Stop()
+		}
+	}()
+
 serve:
 	for {
+		var idleC <-chan time.Time
+		if idle > 0 {
+			switch {
+			case !l.idle():
+				if idleTimer != nil {
+					idleTimer.Stop()
+					idleTimer = nil
+				}
+			case idleTimer == nil:
+				idleTimer = time.NewTimer(idle)
+			}
+			if idleTimer != nil {
+				idleC = idleTimer.C
+			}
+		}
+
 		select {
-		case req, ok := <-queue:
-			if !ok {
+		case <-l.queueWake:
+			for req, ok := l.take(); ok; req, ok = l.take() {
+				l.handle(req)
+			}
+			if l.drained() {
 				break serve
 			}
-			l.handle(req)
 		case <-l.lostWake:
 			for _, lost := range l.takeLosses() {
 				l.tunnelLost(lost)
+			}
+		case <-l.clientWake:
+		case <-idleC:
+			idleTimer = nil
+			if l.retire(leaving) {
+				break serve
 			}
 		case <-interrupt:
 			break serve
@@ -139,18 +381,103 @@ serve:
 	l.stop()
 }
 
-// read turns stdin into requests. It never waits on a start: that is the
-// point of it being separate from the goroutine that runs one.
-func (l *loop) read(in io.Reader, queue chan<- request) {
-	// In this order: whatever is in flight is called off before the worker
-	// is told there is nothing more.
-	defer close(queue)
-	defer l.close()
+// idle is whether nothing needs the loop: no tunnel, nobody attached, and
+// nothing asked by a client that has since gone. Worker only, which is the one
+// goroutine that writes running.
+func (l *loop) idle() bool {
+	l.clientsMu.Lock()
+	defer l.clientsMu.Unlock()
+	return l.idleLocked()
+}
 
+func (l *loop) idleLocked() bool {
+	l.queueMu.Lock()
+	defer l.queueMu.Unlock()
+	return !l.running && len(l.clients) == 0 && len(l.queue) == 0
+}
+
+// retire is idle made final: looked at and acted on under the lock a client
+// attaches under, so none gets in between.
+func (l *loop) retire(leaving func()) bool {
+	l.clientsMu.Lock()
+	defer l.clientsMu.Unlock()
+	if !l.idleLocked() {
+		return false
+	}
+	if leaving != nil {
+		leaving()
+	}
+	l.leaving = true
+	return true
+}
+
+func (l *loop) turnAway() {
+	l.clientsMu.Lock()
+	defer l.clientsMu.Unlock()
+	l.leaving = true
+}
+
+// attach greets a client and has it hear what follows. False when the loop is
+// on its way out, and the client is to be closed without a word.
+func (l *loop) attach(c *client) bool {
+	l.clientsMu.Lock()
+	defer l.clientsMu.Unlock()
+	if l.leaving {
+		return false
+	}
+	l.clients[c] = struct{}{}
+	c.write(encode(wire.Fields{
+		"event":   "ready",
+		"version": l.engine.Version(),
+		"status":  l.status,
+	}))
+	go c.deliver()
+	signal(l.clientWake)
+	return true
+}
+
+func (l *loop) detach(c *client) {
+	l.clientsMu.Lock()
+	delete(l.clients, c)
+	l.clientsMu.Unlock()
+	c.end()
+	signal(l.clientWake)
+}
+
+// dismissClients ends every client once it has read what it was sent, or has
+// had its time to.
+func (l *loop) dismissClients() {
+	l.clientsMu.Lock()
+	clients := slices.Collect(maps.Keys(l.clients))
+	l.clientsMu.Unlock()
+
+	for _, c := range clients {
+		c.end()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), farewellTimeout)
+	defer cancel()
+	for _, c := range clients {
+		select {
+		case <-c.done:
+		case <-ctx.Done():
+			c.close()
+		}
+	}
+}
+
+// signal wakes whoever waits on ch, now or next.
+func signal(ch chan<- struct{}) {
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
+}
+
+// read turns one client's input into requests.
+func (l *loop) read(c *client, in io.Reader) {
 	scanner := bufio.NewScanner(in)
 	scanner.Buffer(make([]byte, 0, 64*1024), maxLineBytes)
 
-	var seq uint64
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" {
@@ -158,42 +485,91 @@ func (l *loop) read(in io.Reader, queue chan<- request) {
 		}
 		fields, err := wire.Decode(line)
 		if err != nil {
-			l.emit(wire.Fields{"event": "error", "message": fmt.Sprintf("parse request: %v", err)})
+			c.write(encode(wire.Fields{"event": "error", "message": fmt.Sprintf("parse request: %v", err)}))
 			continue
 		}
 
 		id := fields["id"]
 		switch fields["cmd"] {
 		case "start":
-			seq++
-			queue <- request{seq: seq, fields: fields}
+			l.enqueue(c, fields, false)
 
 		case "stop":
-			seq++
-			// Before it is queued. The worker may be inside the start this
-			// is meant to end, and would not look at the queue until that
-			// start had run its course.
-			l.stopSeq.Store(seq)
-			l.cancelStart()
-			queue <- request{seq: seq, fields: fields}
+			l.enqueue(c, fields, true)
 
 		// Answered here rather than queued: they change nothing, and behind
 		// a start they would wait out the whole of it.
 		case "stats":
 			up, down := l.engine.Stats()
-			l.reply(id, wire.Fields{
+			l.reply(c, id, wire.Fields{
 				"event":    "stats",
 				"uplink":   strconv.FormatInt(up, 10),
 				"downlink": strconv.FormatInt(down, 10),
 			})
 
 		case "version":
-			l.reply(id, wire.Fields{"event": "version", "version": l.engine.Version()})
+			l.reply(c, id, wire.Fields{"event": "version", "version": l.engine.Version()})
 
 		default:
-			l.reply(id, wire.Fields{"event": "error", "message": "unknown command " + fields["cmd"]})
+			l.reply(c, id, wire.Fields{"event": "error", "message": "unknown command " + fields["cmd"]})
 		}
 	}
+}
+
+// enqueue numbers a start or a stop and hands it to the worker, unless the
+// queue is closed and nothing will run it.
+func (l *loop) enqueue(c *client, fields wire.Fields, stop bool) {
+	l.queueMu.Lock()
+	defer l.queueMu.Unlock()
+	if l.queueClosed {
+		// A stop needs no answer: the tunnel is on its way down as it is, and
+		// the status says when.
+		if !stop {
+			l.reply(c, fields["id"], wire.Fields{"event": "error", "message": "the core is stopping"})
+		}
+		return
+	}
+	l.seq++
+	if stop {
+		// Before it is queued. The worker may be inside the start this is
+		// meant to end, and would not look at the queue until that start
+		// had run its course.
+		l.stopSeq.Store(l.seq)
+		l.cancelStart()
+	}
+	l.queue = append(l.queue, request{seq: l.seq, from: c, fields: fields})
+	signal(l.queueWake)
+}
+
+func (l *loop) take() (request, bool) {
+	l.queueMu.Lock()
+	defer l.queueMu.Unlock()
+	if len(l.queue) == 0 {
+		return request{}, false
+	}
+	req := l.queue[0]
+	l.queue = slices.Delete(l.queue, 0, 1)
+	return req, true
+}
+
+// drained is whether everything asked for has been run and nothing more will
+// be.
+func (l *loop) drained() bool {
+	l.queueMu.Lock()
+	defer l.queueMu.Unlock()
+	return l.queueClosed && len(l.queue) == 0
+}
+
+// shut calls off a start in flight and closes the queue, so the worker
+// finishes what was asked before and nothing after.
+func (l *loop) shut() {
+	// In this order: whatever is in flight is called off before the worker
+	// is told there is nothing more.
+	l.close()
+	l.queueMu.Lock()
+	defer l.queueMu.Unlock()
+	l.queueClosed = true
+	signal(l.queueWake)
 }
 
 // close calls off a start in flight and refuses any that follow.
@@ -217,7 +593,7 @@ func (l *loop) handle(req request) {
 		l.start(req, id)
 	case "stop":
 		l.stop()
-		l.reply(id, wire.Fields{"event": "stopped"})
+		l.reply(req.from, id, wire.Fields{"event": "stopped"})
 	}
 }
 
@@ -226,13 +602,13 @@ func (l *loop) start(req request, id string) {
 	// running tears nothing down, and saying disconnected would leave the UI
 	// claiming so while traffic is still flowing.
 	if l.running {
-		l.reply(id, wire.Fields{"event": "error", "message": "a tunnel is already running"})
+		l.reply(req.from, id, wire.Fields{"event": "error", "message": "a tunnel is already running"})
 		return
 	}
 	config := req.fields["config"]
 	if config == "" {
-		l.reply(id, wire.Fields{"event": "error", "message": "no config"})
-		l.emit(wire.Fields{"event": "status", "status": "disconnected"})
+		l.reply(req.from, id, wire.Fields{"event": "error", "message": "no config"})
+		l.setStatus("disconnected")
 		return
 	}
 
@@ -253,11 +629,11 @@ func (l *loop) start(req request, id string) {
 		cancel()
 	}
 	if ctx.Err() != nil {
-		l.emit(wire.Fields{"event": "status", "status": "disconnected"})
+		l.setStatus("disconnected")
 		return
 	}
 
-	l.emit(wire.Fields{"event": "status", "status": "connecting"})
+	l.setStatus("connecting")
 
 	// Counted per attempt, not per tunnel. A start that fails has had a
 	// watcher too, and its loss must not be taken for the next one's.
@@ -273,18 +649,18 @@ func (l *loop) start(req request, id string) {
 		// knows why, and an error event would reach the app as a failed
 		// connect. What it left up goes with the stop that called it off,
 		// which is the next thing this goroutine does.
-		l.emit(wire.Fields{"event": "status", "status": "disconnected"})
+		l.setStatus("disconnected")
 		return
 	}
 	if err != nil {
-		l.reply(id, wire.Fields{"event": "error", "message": err.Error()})
-		l.emit(wire.Fields{"event": "status", "status": "disconnected"})
+		l.reply(req.from, id, wire.Fields{"event": "error", "message": err.Error()})
+		l.setStatus("disconnected")
 		return
 	}
 
 	l.running = true
-	l.reply(id, wire.Fields{"event": "started"})
-	l.emit(wire.Fields{"event": "status", "status": "connected"})
+	l.reply(req.from, id, wire.Fields{"event": "started"})
+	l.setStatus("connected")
 }
 
 func (l *loop) stop() {
@@ -295,10 +671,10 @@ func (l *loop) stop() {
 		return
 	}
 
-	l.emit(wire.Fields{"event": "status", "status": "disconnecting"})
+	l.setStatus("disconnecting")
 	l.engine.Stop()
 	l.running = false
-	l.emit(wire.Fields{"event": "status", "status": "disconnected"})
+	l.setStatus("disconnected")
 }
 
 // reportLoss is what the engine calls, from wherever it is.
@@ -306,11 +682,7 @@ func (l *loop) reportLoss(lost lostTunnel) {
 	l.lostMu.Lock()
 	l.losses = append(l.losses, lost)
 	l.lostMu.Unlock()
-
-	select {
-	case l.lostWake <- struct{}{}:
-	default:
-	}
+	signal(l.lostWake)
 }
 
 func (l *loop) takeLosses() []lostTunnel {
@@ -327,27 +699,43 @@ func (l *loop) tunnelLost(lost lostTunnel) {
 	if !l.running || lost.generation != l.generation {
 		return
 	}
-	// No id: nobody asked. The plugin passes these on as they come.
+	// To everyone, with no id: nobody asked, and it was everyone's tunnel.
 	l.emit(wire.Fields{"event": "error", "message": fmt.Sprintf("the tunnel was lost: %v", lost.err)})
 	l.stop()
 }
 
-// reply emits a response, tagging it with the request's id so the plugin can
-// match it. Commands sent without one (connect, disconnect) get no id field
-// rather than an empty one.
-func (l *loop) reply(id string, fields wire.Fields) {
+// reply answers a request, to its sender alone and tagged with its id if it
+// carried one. Another client would take the refusal of a start it never
+// asked for as its own tunnel failing.
+func (l *loop) reply(to *client, id string, fields wire.Fields) {
 	if id != "" {
 		fields["id"] = id
 	}
-	l.emit(fields)
+	to.write(encode(fields))
 }
 
-// emit writes one message and flushes it. Flushed every time on purpose: the
-// plugin is waiting on these, and a buffered status change would arrive only
-// once something else happened to push it out.
+// setStatus records the status a newcomer is greeted with and tells everyone
+// attached, under the one lock so the two cannot disagree.
+func (l *loop) setStatus(status string) {
+	l.clientsMu.Lock()
+	defer l.clientsMu.Unlock()
+	l.status = status
+	l.broadcastLocked(encode(wire.Fields{"event": "status", "status": status}))
+}
+
+// emit sends one message to every client.
 func (l *loop) emit(fields wire.Fields) {
-	l.outMu.Lock()
-	defer l.outMu.Unlock()
-	_, _ = l.out.WriteString(wire.Encode(fields) + "\n")
-	_ = l.out.Flush()
+	l.clientsMu.Lock()
+	defer l.clientsMu.Unlock()
+	l.broadcastLocked(encode(fields))
+}
+
+func (l *loop) broadcastLocked(line string) {
+	for c := range l.clients {
+		c.write(line)
+	}
+}
+
+func encode(fields wire.Fields) string {
+	return wire.Encode(fields) + "\n"
 }

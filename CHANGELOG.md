@@ -5,6 +5,42 @@ Each one names the `xray-v*` core release it pins; Android and Windows track
 that tag directly rather than this version. See **Releases** in the README for
 why there are two namespaces.
 
+## Unreleased
+
+Windows only; the Apple and Android cores are unchanged.
+
+* Windows: the core runs as a Windows service, `MysteriumVPNVless`, and the
+  plugin attaches to it over a named pipe instead of driving a child process
+  over stdin and stdout. The tunnel now outlives the app, as WireGuard's does:
+  a crash, Task Manager or a logoff no longer takes it down, and a restarted
+  app is greeted with the current status. A service stop or a shutdown still
+  takes it down, and a service with no tunnel and no client for 30 seconds
+  stops itself. Started by hand, the core keeps the stdin/stdout mode, but
+  leaves the adapter and the DNS policy alone while the service is running.
+* Windows: with several clients attached, status events and the loss of the
+  tunnel go to all of them, and what answers a request only to its sender. One
+  that stops reading holds up neither the others nor a disconnect.
+* Windows: a machine shutdown takes the tunnel down in the preshutdown phase,
+  which waits for the service. Why the core could not start as a service is in
+  the Application event log, under `MysteriumVPNVless`.
+* The greeting, `event=ready`, now carries the current `status`.
+* Windows: Xray's SOCKS inbound gets a loopback port that UDP can bind as well
+  as TCP. The port was checked for TCP alone, and Windows can reserve a port
+  for UDP alone (Hyper-V, WinNAT, WSL and Docker reserve ranges per protocol),
+  so a connect could fail with "listen udp 127.0.0.1:…: bind: An attempt was
+  made to access a socket in a way forbidden by its access permissions".
+* Windows: a PC with IPv6 switched off through `DisabledComponents` connects.
+  Its tunnel adapter gets no IPv6 interface, so assigning the tunnel's IPv6
+  address failed every connect with "set addresses: Element not found". IPv6
+  is now left out of the tunnel only when nothing else on the machine has it
+  either, so none can go around the tunnel; otherwise the connect fails and
+  names the interface that has IPv6. A tunnel up without IPv6 is reported lost
+  if IPv6 turns up elsewhere later, from a dock or a tethered phone say, and
+  the connect fails if Windows will not report such changes.
+* Windows: a new adapter's IP interfaces get up to five seconds to appear. Its
+  IPv6 is not waited for where `DisabledComponents` has it off, and a stop
+  during the wait ends it. Configuration errors name the address family.
+
 ## 1.4.3 — 2026-12-01
 
 Core `xray-v26.3.27-10` on Apple, `-11` on Android and Windows.

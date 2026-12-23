@@ -17,6 +17,8 @@ import (
 
 	"golang.org/x/sys/windows/registry"
 	"golang.zx2c4.com/wireguard/windows/tunnel/winipcfg"
+
+	"github.com/mysteriumnetwork/vless-core/xray-mobile/internal/loopback"
 )
 
 // The readiness check that goes through the adapter, run against everything
@@ -105,12 +107,11 @@ func gateConfig(t *testing.T, upstream netip.AddrPort, socksPort int, user, pass
 
 func freeLoopbackPort(t *testing.T) int {
 	t.Helper()
-	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	port, err := loopback.FreePort()
 	if err != nil {
 		t.Fatalf("find a free port: %v", err)
 	}
-	defer listener.Close()
-	return listener.Addr().(*net.TCPAddr).Port
+	return port
 }
 
 func secret(t *testing.T) string {
@@ -156,7 +157,7 @@ func bringUp(t *testing.T, bridgePass func(real string) string) {
 		t.Skipf("no wintun adapter to test against: %v", err)
 	}
 
-	if err := ConfigureTun(TunNetConfig{
+	if err := ConfigureTun(context.Background(), TunNetConfig{
 		Address4: testTunAddress4,
 		Address6: testTunAddress6,
 		DNS:      []netip.Addr{testTunResolver},

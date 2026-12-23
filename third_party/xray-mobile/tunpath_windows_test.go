@@ -2,6 +2,7 @@ package XRay
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/binary"
 	"encoding/hex"
@@ -46,12 +47,38 @@ var (
 	}
 )
 
+// Adapters of the tests' own, never the app's. Windows keeps an adapter's
+// settings by GUID after the adapter is gone, IPv6 unbound from it included,
+// and a test run can be killed before it puts anything back.
+var (
+	testAdapterGUID = windows.GUID{
+		Data1: 0x5401dc5e,
+		Data2: 0x2126,
+		Data3: 0x4c92,
+		Data4: [8]byte{0xa8, 0xe1, 0x5b, 0xcd, 0x0f, 0x13, 0xe8, 0x9d},
+	}
+	// Apart from the one above, which has to keep its IPv6.
+	testNoIPv6AdapterGUID = windows.GUID{
+		Data1: 0x8f1e8a8f,
+		Data2: 0x1533,
+		Data3: 0x4995,
+		Data4: [8]byte{0x9b, 0xc9, 0x06, 0xd3, 0xa1, 0xf6, 0xb8, 0x73},
+	}
+)
+
+func init() { adapterGUID = testAdapterGUID }
+
 func windowsBuild() string {
 	v := windows.RtlGetVersion()
 	return fmt.Sprintf("%d.%d.%d", v.MajorVersion, v.MinorVersion, v.BuildNumber)
 }
 
 func openAdapter(t *testing.T) (wgtun.Device, winipcfg.LUID) {
+	t.Helper()
+	return openAdapterNamed(t, "Mysterium VPN Test")
+}
+
+func openAdapterNamed(t *testing.T, name string) (wgtun.Device, winipcfg.LUID) {
 	t.Helper()
 	requireElevated(t)
 
@@ -69,7 +96,7 @@ func openAdapter(t *testing.T) (wgtun.Device, winipcfg.LUID) {
 				err = fmt.Errorf("%v", r)
 			}
 		}()
-		dev, err = wgtun.CreateTUN("Mysterium VPN Test", 1500)
+		dev, err = wgtun.CreateTUN(name, 1500)
 	}()
 	if err != nil {
 		if os.Getenv(requireWintun) != "" {
@@ -250,7 +277,7 @@ func TestAConfiguredAdapterCarriesTrafficBothWays(t *testing.T) {
 	dev, luid := openAdapter(t)
 	far := startFarSide(dev)
 
-	err := ConfigureTun(TunNetConfig{
+	err := ConfigureTun(context.Background(), TunNetConfig{
 		Address4: testTunAddress4,
 		Address6: testTunAddress6,
 		DNS:      []netip.Addr{testTunResolver},

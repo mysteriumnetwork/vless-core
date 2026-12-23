@@ -2,19 +2,21 @@
 
 // Command vless_core hosts Xray and the tun bridge in a process of its own.
 //
-// The Flutter plugin spawns it and drives it over stdin/stdout with the line
-// protocol in internal/wire. A separate process rather than a DLL because a Go
-// panic, or tun2socks reaching zap's Fatal level, calls os.Exit — in-process
-// that would take the host app down with it.
+// A separate process rather than a DLL because a Go panic, or tun2socks
+// reaching zap's Fatal level, calls os.Exit — in-process that would take the
+// host app down with it.
 //
-// It inherits the host app's token, and creating the adapter and writing
-// routes need administrator rights, so the host has to be elevated — the
-// Mysterium runner links with requireAdministrator. A start refuses early and
-// says so when it is not.
+// It runs one of two ways, speaking the line protocol in internal/wire either
+// way:
 //
-// The plugin is expected to put this process in a job object with
-// JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, so an app crash cannot leave a
-// configured adapter behind.
+//   - As the Windows service the Flutter plugin registers, which is how the
+//     app runs it. The plugin attaches over a named pipe, and the tunnel
+//     belongs to the service, so it outlives the app. See service.go.
+//   - Started by hand, over stdin/stdout, with the tunnel taken down when
+//     stdin closes. It then inherits its parent's token, and creating the
+//     adapter and writing routes need administrator rights, so a start
+//     refuses early and says so when the parent is not elevated, or when the
+//     service is running: there is one adapter and one DNS policy to be had.
 //
 // The protocol itself, and the ordering of starts and stops, is
 // internal/control. This file is what a start and a stop do on Windows.
@@ -36,9 +38,12 @@ import (
 	"time"
 
 	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/svc"
+	"golang.org/x/sys/windows/svc/eventlog"
 
 	XRay "github.com/mysteriumnetwork/vless-core/xray-mobile"
 	"github.com/mysteriumnetwork/vless-core/xray-mobile/internal/control"
+	"github.com/mysteriumnetwork/vless-core/xray-mobile/internal/loopback"
 )
 
 // The tunnel's own parameters, matching what VlessVpnService hands
@@ -72,10 +77,32 @@ const (
 )
 
 func main() {
-	// Before anything else: a previous run killed with the host app leaves its
-	// DNS policy behind, and that policy points the whole machine at a
-	// resolver that is no longer reachable.
-	XRay.ClearStaleDNSPolicy()
+	isService, err := svc.IsWindowsService()
+	if err != nil {
+		// Under the Service Control Manager the rest of this ends at once,
+		// with stdin closed, and this is all that says why.
+		report(fmt.Errorf("cannot tell whether this is a service, assuming it is not: %w", err))
+	}
+	if isService {
+		// Before anything else: a previous run that was killed leaves its DNS
+		// policy behind, and that policy points the whole machine at a
+		// resolver that is no longer reachable.
+		XRay.ClearStaleDNSPolicy()
+		if err := runService(); err != nil {
+			report(fmt.Errorf("run as a service: %w", err))
+			os.Exit(1)
+		}
+		return
+	}
+
+	// The same, unless the service is running: the policy is then its
+	// tunnel's. When that cannot be told it stays, since removing a live
+	// tunnel's policy leaks every lookup.
+	if running, err := serviceRunning(serviceName); err != nil {
+		report(fmt.Errorf("a leftover dns policy, if any, stays: %w", err))
+	} else if !running {
+		XRay.ClearStaleDNSPolicy()
+	}
 
 	// A closing console, a logoff and a shutdown arrive as SIGTERM, and
 	// Windows ends the process a few seconds later whatever it is doing.
@@ -83,8 +110,8 @@ func main() {
 	//
 	// Not to be leaned on for the last two. Windows stops sending them to a
 	// process once user32 is loaded into it, which a library can do without
-	// saying so. The plugin has a window and is told of a session ending
-	// through that; this covers the core when it is run by anything else.
+	// saying so. The service is told of a shutdown by the Service Control
+	// Manager instead; this covers the core when it is run by hand.
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
 	interrupt := make(chan struct{})
@@ -94,21 +121,41 @@ func main() {
 	}()
 
 	// Returns once stdin closes or the signal arrives, with the tunnel down.
-	control.Run(os.Stdin, os.Stdout, engine{}, interrupt)
+	control.Run(os.Stdin, os.Stdout, &byHand{
+		Engine:         engine{},
+		serviceRunning: func() (bool, error) { return serviceRunning(serviceName) },
+	}, interrupt)
+}
+
+// report leaves a failure where it can be found. Nothing reads a service's
+// stderr, hence the event log. The source is not registered, so the viewer
+// says it has no description for the event, and then shows this text.
+func report(failure error) {
+	fmt.Fprintln(os.Stderr, "vless_core:", failure)
+	log, err := eventlog.Open(serviceName)
+	if err != nil {
+		return
+	}
+	defer log.Close()
+	_ = log.Error(1, failure.Error())
 }
 
 // engine is the tunnel on Windows: Xray, the bridge to a wintun adapter, the
 // interface configuration and the DNS policy, brought up in that order and
 // taken down in reverse.
-type engine struct{}
+type engine struct {
+	// Run by the Service Control Manager as LocalSystem, which has every
+	// right a start needs, so there is no parent's token to check.
+	elevated bool
+}
 
 func (engine) Version() string { return XRay.GetVersion() }
 
-func (engine) Start(ctx context.Context, rawConfig string, onLost func(error)) (err error) {
+func (e engine) Start(ctx context.Context, rawConfig string, onLost func(error)) (err error) {
 	// Checked up front so the failure names the cause. Without it the first
 	// symptom is ACCESS_DENIED from wintun's adapter creation, several steps
 	// further in and far less obviously about privileges.
-	if !windows.GetCurrentProcessToken().IsElevated() {
+	if !e.elevated && !windows.GetCurrentProcessToken().IsElevated() {
 		return errors.New("the core must run elevated to create a tunnel adapter")
 	}
 
@@ -174,7 +221,7 @@ func (engine) Start(ctx context.Context, rawConfig string, onLost func(error)) (
 		return err
 	}
 
-	if err := XRay.ConfigureTun(XRay.TunNetConfig{
+	if err := XRay.ConfigureTun(ctx, XRay.TunNetConfig{
 		Address4: tunAddress4,
 		Address6: tunAddress6,
 		DNS:      tunDNS,
@@ -277,16 +324,16 @@ func resolveExit(ctx context.Context, server string) (netip.Addr, error) {
 	return netip.Addr{}, fmt.Errorf("%s has no ipv4 address", server)
 }
 
-// freePort asks the OS for one and hands it straight back. The window between
-// the two is a race in principle; in practice the port goes to Xray
-// immediately and nothing else on the machine is bidding for loopback ports.
+// freePort finds a port that TCP and UDP can both bind, as the SOCKS inbound
+// takes both, and hands it straight back. The window between the two is a race
+// in principle; in practice the port goes to Xray immediately and nothing else
+// on the machine is bidding for loopback ports.
 func freePort() (int, error) {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	port, err := loopback.FreePort()
 	if err != nil {
 		return 0, fmt.Errorf("reserve a loopback port: %w", err)
 	}
-	defer listener.Close()
-	return listener.Addr().(*net.TCPAddr).Port, nil
+	return port, nil
 }
 
 func credentials() (user, pass string, err error) {
