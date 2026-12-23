@@ -16,6 +16,8 @@ Windows only; the Apple and Android cores are unchanged.
   app is greeted with the current status. A service stop or a shutdown still
   takes it down, and a service with no tunnel and no client for 30 seconds
   stops itself. Started by hand, the core keeps the stdin/stdout mode.
+* Windows: with several clients attached, status events and the loss of the
+  tunnel go to all of them, and what answers a request only to its sender.
 * The greeting, `event=ready`, now carries the current `status`.
 
 ## 1.4.3 — 2026-12-01

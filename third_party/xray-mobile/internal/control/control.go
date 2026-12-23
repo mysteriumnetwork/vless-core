@@ -199,8 +199,9 @@ func Run(in io.Reader, out io.Writer, engine Engine, interrupt <-chan struct{}) 
 //
 // The tunnel belongs to the loop rather than to the client that started it,
 // so a client going away changes nothing. Any number can be attached. Each is
-// greeted with the current status, events go to all of them, and a reply to
-// a request that carried an id goes only to the client that sent it.
+// greeted with the current status and told of every change to it, and of a
+// tunnel that was lost. What answers a request, an error included, goes only
+// to the client that sent it.
 //
 // It returns once quit is closed, which takes the tunnel down, or, when idle
 // is positive, once that long has passed with no tunnel and no client.
@@ -396,13 +397,7 @@ func (l *loop) read(c *client, in io.Reader) {
 			l.reply(c, id, wire.Fields{"event": "version", "version": l.engine.Version()})
 
 		default:
-			// To the sender alone: it is that client's mistake, and on a
-			// shared service another client would take it for a failure.
-			refusal := wire.Fields{"event": "error", "message": "unknown command " + fields["cmd"]}
-			if id != "" {
-				refusal["id"] = id
-			}
-			c.write(encode(refusal))
+			l.reply(c, id, wire.Fields{"event": "error", "message": "unknown command " + fields["cmd"]})
 		}
 	}
 }
@@ -571,20 +566,18 @@ func (l *loop) tunnelLost(lost lostTunnel) {
 	if !l.running || lost.generation != l.generation {
 		return
 	}
-	// No id: nobody asked. The plugin passes these on as they come.
+	// To everyone, with no id: nobody asked, and it was everyone's tunnel.
 	l.emit(wire.Fields{"event": "error", "message": fmt.Sprintf("the tunnel was lost: %v", lost.err)})
 	l.stop()
 }
 
-// reply answers a request. One that carried an id goes to its sender alone,
-// tagged so the plugin can match it. One without (connect, disconnect) is
-// news for every client, since none is waiting on it by id.
+// reply answers a request, to its sender alone and tagged with its id if it
+// carried one. Another client would take the refusal of a start it never
+// asked for as its own tunnel failing.
 func (l *loop) reply(to *client, id string, fields wire.Fields) {
-	if id == "" {
-		l.emit(fields)
-		return
+	if id != "" {
+		fields["id"] = id
 	}
-	fields["id"] = id
 	to.write(encode(fields))
 }
 

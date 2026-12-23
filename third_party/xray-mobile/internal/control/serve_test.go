@@ -2,6 +2,7 @@ package control_test
 
 import (
 	"bufio"
+	"errors"
 	"maps"
 	"net"
 	"sync"
@@ -233,7 +234,66 @@ func TestEveryClientHearsTheStatusButOnlyTheAskerItsReply(t *testing.T) {
 	other.quiet()
 
 	connected(asker)
-	other.expect(status("connecting"), wire.Fields{"event": "started"}, status("connected"))
+	other.expect(status("connecting"), status("connected"))
+
+	asker.send(stop)
+	asker.expect(status("disconnecting"), status("disconnected"), wire.Fields{"event": "stopped"})
+	other.expect(status("disconnecting"), status("disconnected"))
+	other.quiet()
+}
+
+// The plugin sends its starts without an id. Another client told of the
+// refusal would take it for its own tunnel failing.
+func TestARefusedStartIsNewsOnlyToItsSender(t *testing.T) {
+	engine := newEngine()
+	s := serveClients(t, engine, 0)
+	owner := s.attach("disconnected")
+	other := s.attach("disconnected")
+
+	connected(owner)
+	other.expect(status("connecting"), status("connected"))
+
+	other.send(start)
+	other.expect(wire.Fields{"event": "error", "message": "a tunnel is already running"})
+	owner.quiet()
+
+	other.send(wire.Fields{"cmd": "version"})
+	other.expect(wire.Fields{"event": "version", "version": "test"})
+	owner.quiet()
+}
+
+func TestAFailedStartIsExplainedOnlyToItsSender(t *testing.T) {
+	engine := newEngine()
+	engine.err = errors.New("no route to the exit")
+	s := serveClients(t, engine, 0)
+	asker := s.attach("disconnected")
+	other := s.attach("disconnected")
+
+	asker.send(start)
+	asker.expect(
+		status("connecting"),
+		wire.Fields{"event": "error", "message": "no route to the exit"},
+		status("disconnected"),
+	)
+	other.expect(status("connecting"), status("disconnected"))
+}
+
+func TestALostTunnelIsNewsToEveryone(t *testing.T) {
+	engine := newEngine()
+	s := serveClients(t, engine, 0)
+	owner := s.attach("disconnected")
+	other := s.attach("disconnected")
+	connected(owner)
+	other.expect(status("connecting"), status("connected"))
+
+	engine.lose(0, errors.New("the tunnel adapter is gone"))
+	for _, c := range []*pipeClient{owner, other} {
+		c.expect(
+			wire.Fields{"event": "error", "message": "the tunnel was lost: the tunnel adapter is gone"},
+			status("disconnecting"),
+			status("disconnected"),
+		)
+	}
 }
 
 func TestServeStopsOnceNothingNeedsIt(t *testing.T) {
@@ -329,5 +389,5 @@ func TestAClientAttachingAfterAStartIsGreetedWithIt(t *testing.T) {
 	// Attached mid-start: greeted with connecting, then told the rest.
 	second := s.attach("connecting")
 	close(engine.hold)
-	second.expect(wire.Fields{"event": "started"}, status("connected"))
+	second.expect(status("connected"))
 }
