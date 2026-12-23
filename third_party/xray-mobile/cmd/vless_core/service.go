@@ -3,6 +3,7 @@
 package main
 
 import (
+	"net"
 	"time"
 
 	"golang.org/x/sys/windows"
@@ -27,62 +28,99 @@ const (
 	// Long enough for the plugin to attach after starting it, and to ride
 	// out an app restart.
 	idleExit = 30 * time.Second
+
+	// What a stop is said to need at most, a start in flight included: some
+	// of its steps cannot be called off. As long as Windows waits for a
+	// preshutdown by default.
+	stopWaitHint = 10 * time.Second
 )
 
 // runService hosts the core as a Windows service, so the tunnel outlives the
 // app: a crash, Task Manager or a logoff no longer takes the machine's
 // routing with it. The app's own way out still disconnects first.
 func runService() error {
-	return svc.Run(serviceName, service{})
+	return svc.Run(serviceName, service{listen: listen, engine: engine{elevated: true}})
 }
 
-type service struct{}
+func listen() (net.Listener, error) {
+	descriptor, err := windows.SecurityDescriptorFromString(pipeSecurity)
+	if err != nil {
+		return nil, err
+	}
+	// Fails if the name is taken: the pipe is created first-instance-only,
+	// and a squatter must not be mistaken for us.
+	return (&namedpipe.ListenConfig{SecurityDescriptor: descriptor}).Listen(pipePath)
+}
 
-func (service) Execute(
+type service struct {
+	listen func() (net.Listener, error)
+	engine control.Engine
+}
+
+func (s service) Execute(
 	_ []string,
 	requests <-chan svc.ChangeRequest,
 	changes chan<- svc.Status,
 ) (bool, uint32) {
 	changes <- svc.Status{State: svc.StartPending}
 
-	descriptor, err := windows.SecurityDescriptorFromString(pipeSecurity)
-	if err != nil {
-		return false, uint32(windows.ERROR_INVALID_SECURITY_DESCR)
-	}
 	// Created before Running is reported, so a plugin that waits for Running
-	// can attach at once. Fails if the name is taken: the pipe is created
-	// first-instance-only, and a squatter must not be mistaken for us.
-	listener, err := (&namedpipe.ListenConfig{SecurityDescriptor: descriptor}).Listen(pipePath)
+	// can attach at once.
+	listener, err := s.listen()
 	if err != nil {
 		return false, uint32(windows.ERROR_PIPE_BUSY)
 	}
 
 	quit := make(chan struct{})
 	served := make(chan struct{})
+	leaving := make(chan chan struct{})
 	go func() {
 		defer close(served)
-		control.Serve(listener, engine{elevated: true}, quit, idleExit)
+		control.Serve(listener, s.engine, quit, idleExit, func() {
+			reported := make(chan struct{})
+			leaving <- reported
+			<-reported
+		})
 	}()
 
-	changes <- svc.Status{State: svc.Running, Accepts: svc.AcceptStop | svc.AcceptShutdown}
+	// Preshutdown as well as shutdown. It comes first, and Windows waits for
+	// the service to stop, 10 seconds unless it is configured otherwise. A
+	// shutdown alone may leave no time to remove the DNS policy.
+	status := svc.Status{
+		State:   svc.Running,
+		Accepts: svc.AcceptStop | svc.AcceptShutdown | svc.AcceptPreShutdown,
+	}
+	changes <- status
+	stopping := func() {
+		status = svc.Status{State: svc.StopPending, WaitHint: uint32(stopWaitHint.Milliseconds())}
+		changes <- status
+	}
 
+	// Until served, stopping or not: the Service Control Manager goes on
+	// asking while a tunnel is being taken down.
 	for {
 		select {
 		case request := <-requests:
 			switch request.Cmd {
 			case svc.Interrogate:
-				changes <- request.CurrentStatus
-			case svc.Stop, svc.Shutdown:
+				changes <- status
+			case svc.Stop, svc.Shutdown, svc.PreShutdown:
 				// A stop from the Service Control Manager, an uninstall or
 				// the machine going down: the tunnel goes too, DNS policy
 				// first, so nothing is left pointing into it.
-				changes <- svc.Status{State: svc.StopPending}
-				close(quit)
-				<-served
-				return false, 0
+				if status.State != svc.StopPending {
+					stopping()
+					close(quit)
+				}
 			}
+		case reported := <-leaving:
+			// Idle. Said before a client is turned away, so a plugin that is
+			// waits for the stop and starts the service again.
+			if status.State != svc.StopPending {
+				stopping()
+			}
+			close(reported)
 		case <-served:
-			changes <- svc.Status{State: svc.StopPending}
 			return false, 0
 		}
 	}

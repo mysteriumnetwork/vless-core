@@ -246,8 +246,9 @@ left behind, nothing on the machine resolves. So:
   shutdown with Fast Startup hibernates the kernel rather than ending it, and
   the key can be expected to come back with it.
 - A service stop and a shutdown take the tunnel down, and interrupt a start
-  that is still in flight. Run by hand, so do a closed stdin and a console
-  close.
+  that is still in flight. The service asks for the preshutdown notice, for
+  which Windows waits 10 seconds by default. Run by hand, a closed stdin and a
+  console close do the same.
 - The core clears a leftover rule when it starts. The plugin does the same
   when the app starts and when the service goes away under it, but only once
   the service is stopped, so it never removes a live tunnel's rule.

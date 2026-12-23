@@ -8,6 +8,7 @@ import (
 	"maps"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/mysteriumnetwork/vless-core/xray-mobile/internal/control"
@@ -23,6 +24,8 @@ type fakeEngine struct {
 	mu     sync.Mutex
 	starts int
 	stops  int
+	// When set, called by every Stop.
+	onStop func()
 	lost   []func(error)
 
 	// One value per Start, sent as it is entered.
@@ -64,8 +67,12 @@ func (e *fakeEngine) Start(ctx context.Context, _ string, onLost func(error)) er
 
 func (e *fakeEngine) Stop() {
 	e.mu.Lock()
-	defer e.mu.Unlock()
 	e.stops++
+	onStop := e.onStop
+	e.mu.Unlock()
+	if onStop != nil {
+		onStop()
+	}
 }
 
 func (e *fakeEngine) Stats() (int64, int64) { return 7, 9 }
@@ -361,6 +368,33 @@ func TestAnInterruptTakesARunningTunnelDown(t *testing.T) {
 	if _, stops := engine.counts(); stops != 1 {
 		t.Fatalf("engine saw %d stops, want 1", stops)
 	}
+}
+
+// Whoever started the core by hand may have stopped reading what it says.
+func TestAnInterruptDoesNotWaitForStdoutToBeRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		engine := newEngine()
+		stdin, typed := io.Pipe()
+		unread, stdout := io.Pipe()
+		defer typed.Close()
+		defer unread.Close()
+
+		interrupt := make(chan struct{})
+		returned := make(chan struct{})
+		go func() {
+			control.Run(stdin, stdout, engine, interrupt)
+			close(returned)
+		}()
+		close(interrupt)
+		select {
+		case <-returned:
+		case <-time.After(patience):
+			t.Fatal("Run waited for its output to be read")
+		}
+		if _, stops := engine.counts(); stops != 1 {
+			t.Fatalf("engine saw %d stops, want 1", stops)
+		}
+	})
 }
 
 // The steps before the probe cannot be interrupted, so a start can finish

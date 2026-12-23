@@ -17,7 +17,10 @@ Windows only; the Apple and Android cores are unchanged.
   takes it down, and a service with no tunnel and no client for 30 seconds
   stops itself. Started by hand, the core keeps the stdin/stdout mode.
 * Windows: with several clients attached, status events and the loss of the
-  tunnel go to all of them, and what answers a request only to its sender.
+  tunnel go to all of them, and what answers a request only to its sender. One
+  that stops reading holds up neither the others nor a disconnect.
+* Windows: a machine shutdown takes the tunnel down in the preshutdown phase,
+  which waits for the service.
 * The greeting, `event=ready`, now carries the current `status`.
 
 ## 1.4.3 — 2026-12-01
