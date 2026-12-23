@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"golang.org/x/sys/windows"
+	wgtun "golang.zx2c4.com/wireguard/tun"
 	"golang.zx2c4.com/wireguard/windows/tunnel/winipcfg"
 )
 
@@ -64,6 +65,24 @@ func fakeMachineIPv6(t *testing.T, disabledComponents uint32, elsewhere func() e
 
 func noIPv6Elsewhere() error { return nil }
 
+// openAdapterWithoutIPv6 is [openAdapter] with IPv6 unbound, on the GUID kept
+// for that: a run killed before its cleanup leaves it unbound there.
+func openAdapterWithoutIPv6(t *testing.T) (wgtun.Device, winipcfg.LUID) {
+	t.Helper()
+	useAdapter := func(guid windows.GUID) {
+		netMu.Lock()
+		adapterGUID = guid
+		netMu.Unlock()
+	}
+	// Registered before the adapter's own cleanup, so it runs after it.
+	t.Cleanup(func() { useAdapter(testAdapterGUID) })
+	useAdapter(testNoIPv6AdapterGUID)
+
+	dev, luid := openAdapterNamed(t, "Mysterium VPN Test without IPv6")
+	unbindIPv6(t, luid)
+	return dev, luid
+}
+
 // unbindIPv6 takes IPv6 off the adapter, as unticking it in the adapter's
 // properties does, and puts it back before the adapter is closed.
 func unbindIPv6(t *testing.T, luid winipcfg.LUID) {
@@ -82,8 +101,7 @@ func unbindIPv6(t *testing.T, luid winipcfg.LUID) {
 		return nil
 	}
 
-	// The test adapter has the real adapter's GUID, so the binding must not
-	// stay off, even after a disable that failed halfway.
+	// Even after a disable that failed halfway.
 	t.Cleanup(func() {
 		if err := binding("Enable"); err != nil {
 			t.Errorf("put IPv6 back on the adapter: %v", err)
@@ -162,8 +180,7 @@ func TestANewAdapterGetsIPv6(t *testing.T) {
 // waited for, since it is not coming, and the tunnel carries IPv4 alone.
 func TestAnAdapterWithoutIPv6GoesWithoutWhereIPv6IsOff(t *testing.T) {
 	fakeMachineIPv6(t, 0xff, noIPv6Elsewhere)
-	dev, luid := openAdapter(t)
-	unbindIPv6(t, luid)
+	dev, luid := openAdapterWithoutIPv6(t)
 	far := startFarSide(dev)
 
 	started := time.Now()
@@ -193,8 +210,7 @@ func TestAnAdapterWithoutIPv6GoesWithoutWhereIPv6IsOff(t *testing.T) {
 // 0x20 only prefers IPv4.
 func TestTheAdaptersIPv6IsWaitedForUnlessItIsOff(t *testing.T) {
 	fakeMachineIPv6(t, 0x20, noIPv6Elsewhere)
-	_, luid := openAdapter(t)
-	unbindIPv6(t, luid)
+	_, luid := openAdapterWithoutIPv6(t)
 
 	started := time.Now()
 	if err := ConfigureTun(context.Background(), testTunConfig()); err != nil {
@@ -210,8 +226,7 @@ func TestTheAdaptersIPv6IsWaitedForUnlessItIsOff(t *testing.T) {
 // nothing has been configured yet.
 func TestTheWaitForTheAdaptersIPv6GivesWayToAStop(t *testing.T) {
 	fakeMachineIPv6(t, 0, noIPv6Elsewhere)
-	_, luid := openAdapter(t)
-	unbindIPv6(t, luid)
+	_, luid := openAdapterWithoutIPv6(t)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -237,8 +252,7 @@ func TestTheWaitForTheAdaptersIPv6GivesWayToAStop(t *testing.T) {
 // Left out, IPv6 would leave through whatever else has it, so the adapter is
 // refused before anything is configured on it.
 func TestAnAdapterWithoutIPv6IsRefusedWhileTheMachineHasIPv6(t *testing.T) {
-	_, luid := openAdapter(t)
-	unbindIPv6(t, luid)
+	_, luid := openAdapterWithoutIPv6(t)
 	if err := machineIPv6Elsewhere(luid); err == nil {
 		t.Skip("nothing else on this machine has IPv6, so the adapter would be configured without it")
 	}
