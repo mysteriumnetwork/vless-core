@@ -149,17 +149,6 @@ type engine struct {
 	elevated bool
 }
 
-// socksEndpoint is the loopback inbound the bridge dials. A switch brings the
-// next Xray up on the same one, so the bridge never has to be told.
-type socksEndpoint struct {
-	port       int
-	user, pass string
-}
-
-// The running tunnel's, zero without one. Only Start, Switch and Stop touch
-// it, and the control loop runs those one at a time.
-var socks socksEndpoint
-
 // What the tunnel has carried, a switch or not.
 var totals = traffic.NewTotals(xrayCounters)
 
@@ -173,31 +162,11 @@ func (e engine) Start(ctx context.Context, rawConfig string, onLost func(error))
 		return errors.New("the core must run elevated to create a tunnel adapter")
 	}
 
-	port, err := freePort()
-	if err != nil {
-		return err
-	}
-	user, pass, err := credentials()
-	if err != nil {
-		return err
-	}
-	config, err := XRay.PrepareSocksInbound([]byte(rawConfig), port, user, pass)
-	if err != nil {
-		return err
-	}
-
-	// Resolved here, while the machine still has its own routing: once the
+	// Resolved in here, while the machine still has its own routing: once the
 	// tunnel is up the lookup would route into it, and the exit is what the
 	// tunnel depends on.
-	server, err := XRay.ProxyAddress(config)
+	proxy, err := prepare(ctx, rawConfig)
 	if err != nil {
-		return err
-	}
-	exit, err := resolveExit(ctx, server)
-	if err != nil {
-		return err
-	}
-	if config, err = XRay.PinProxyAddress(config, exit.String()); err != nil {
 		return err
 	}
 
@@ -210,7 +179,7 @@ func (e engine) Start(ctx context.Context, rawConfig string, onLost func(error))
 
 	// Unwound in reverse by every failure path below, so a partial start
 	// never leaves Xray up or the interface configured.
-	if err := XRay.Start(config); err != nil {
+	if err := XRay.Start(proxy.config); err != nil {
 		return fmt.Errorf("start xray: %w", err)
 	}
 	defer func() {
@@ -222,8 +191,9 @@ func (e engine) Start(ctx context.Context, rawConfig string, onLost func(error))
 		return err
 	}
 
-	socksAddr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
-	if err := XRay.StartTun2SocksTun(adapterName, socksAddr, user, pass, tunMTU); err != nil {
+	if err := XRay.StartTun2SocksTun(
+		adapterName, proxy.socksAddr, proxy.user, proxy.pass, tunMTU,
+	); err != nil {
 		return fmt.Errorf("start tun bridge: %w", err)
 	}
 	defer func() {
@@ -239,7 +209,7 @@ func (e engine) Start(ctx context.Context, rawConfig string, onLost func(error))
 		Address4: tunAddress4,
 		Address6: tunAddress6,
 		DNS:      tunDNS,
-		ExitIP:   exit,
+		ExitIP:   proxy.exit,
 		MTU:      tunMTU,
 		OnLost:   onLost,
 	}); err != nil {
@@ -276,7 +246,6 @@ func (e engine) Start(ctx context.Context, rawConfig string, onLost func(error))
 	if err := XRay.ApplyDNSPolicy(tunDNS); err != nil {
 		return fmt.Errorf("dns policy: %w", err)
 	}
-	socks = socksEndpoint{port: port, user: user, pass: pass}
 	return nil
 }
 
@@ -285,40 +254,32 @@ func (e engine) Start(ctx context.Context, rawConfig string, onLost func(error))
 // goes into the tunnel and fails there, rather than leaving by its own
 // address. A failure leaves it that way, for the stop or the next attempt.
 func (engine) Switch(ctx context.Context, rawConfig string) error {
-	if socks.port == 0 {
-		return errors.New("no tunnel to switch")
-	}
-	config, err := XRay.PrepareSocksInbound([]byte(rawConfig), socks.port, socks.user, socks.pass)
-	if err != nil {
-		return err
-	}
-
 	// Resolved through the tunnel that is still up: the DNS policy sends the
 	// lookup there, and the old server answers until it is stopped below.
-	server, err := XRay.ProxyAddress(config)
+	proxy, err := prepare(ctx, rawConfig)
 	if err != nil {
-		return err
-	}
-	exit, err := resolveExit(ctx, server)
-	if err != nil {
-		return err
-	}
-	if config, err = XRay.PinProxyAddress(config, exit.String()); err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	// Before the old Xray lets go of its port.
+	if err := XRay.PauseTun2Socks(); err != nil {
+		return fmt.Errorf("pause the tun bridge: %w", err)
 	}
 
 	// From here the tunnel carries nothing until the new server answers.
 	totals.Carry(XRay.Stop)
 	// After the old proxy is gone and before the new one dials: the new
 	// exit's connection would otherwise be routed into the tunnel it carries.
-	if err := XRay.MoveExitRoute(exit); err != nil {
+	if err := XRay.MoveExitRoute(proxy.exit); err != nil {
 		return fmt.Errorf("route the new exit: %w", err)
 	}
-	if err := XRay.Start(config); err != nil {
+	if err := XRay.Start(proxy.config); err != nil {
 		return fmt.Errorf("start xray: %w", err)
+	}
+	if err := XRay.ResumeTun2Socks(proxy.socksAddr, proxy.user, proxy.pass); err != nil {
+		return fmt.Errorf("resume the tun bridge: %w", err)
 	}
 
 	// The same two probes a start runs: the new server can complete the
@@ -345,7 +306,6 @@ func (engine) Stop() {
 	XRay.StopTun2Socks()
 	XRay.Stop()
 	totals.Reset()
-	socks = socksEndpoint{}
 }
 
 func (engine) Stats() (uplink, downlink int64) { return totals.Read() }
@@ -369,6 +329,55 @@ func xrayCounters() (uplink, downlink int64) {
 		}
 	}
 	return uplink, downlink
+}
+
+// proxyConfig is a config ready for Xray, and what the tunnel around it has to
+// know.
+type proxyConfig struct {
+	config []byte
+	// The server, which has to stay reachable outside the tunnel.
+	exit netip.Addr
+	// The loopback inbound the bridge dials.
+	socksAddr  string
+	user, pass string
+}
+
+// prepare pins the server in rawConfig to its address and puts the SOCKS
+// inbound on a port and credentials of its own.
+func prepare(ctx context.Context, rawConfig string) (proxyConfig, error) {
+	server, err := XRay.ProxyAddress([]byte(rawConfig))
+	if err != nil {
+		return proxyConfig{}, err
+	}
+	exit, err := resolveExit(ctx, server)
+	if err != nil {
+		return proxyConfig{}, err
+	}
+	config, err := XRay.PinProxyAddress([]byte(rawConfig), exit.String())
+	if err != nil {
+		return proxyConfig{}, err
+	}
+
+	// After the lookup, which can take seconds: nothing holds the port until
+	// Xray does.
+	port, err := freePort()
+	if err != nil {
+		return proxyConfig{}, err
+	}
+	user, pass, err := credentials()
+	if err != nil {
+		return proxyConfig{}, err
+	}
+	if config, err = XRay.PrepareSocksInbound(config, port, user, pass); err != nil {
+		return proxyConfig{}, err
+	}
+	return proxyConfig{
+		config:    config,
+		exit:      exit,
+		socksAddr: net.JoinHostPort("127.0.0.1", strconv.Itoa(port)),
+		user:      user,
+		pass:      pass,
+	}, nil
 }
 
 // resolveExit turns the config's server address into the IPv4 literal the host

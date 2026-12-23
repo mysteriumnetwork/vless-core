@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/xjasonlyu/tun2socks/v2/core"
 	"github.com/xjasonlyu/tun2socks/v2/core/device"
@@ -18,10 +19,16 @@ import (
 	"github.com/xjasonlyu/tun2socks/v2/tunnel"
 	glog "gvisor.dev/gvisor/pkg/log"
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
+
+	"github.com/mysteriumnetwork/vless-core/xray-mobile/internal/bridge"
 )
 
 // defaultMTU matches the tunnel MTU the clients configure.
 const defaultMTU = 1500
+
+// How long [PauseTun2Socks] waits for the dials in flight. They go to a
+// listener on this machine, which answers before it dials anything itself.
+const pauseTimeout = 2 * time.Second
 
 // bridgeLogLevel is the lowest level the bridge may log at.
 //
@@ -60,6 +67,7 @@ var (
 	tunMu     sync.Mutex
 	tunDevice device.Device
 	tunStack  *stack.Stack
+	tunGate   *bridge.Gate
 )
 
 // startTun2Socks bridges a tun device to the local SOCKS inbound Xray serves,
@@ -99,7 +107,8 @@ func startTun2Socks(open func() (device.Device, error), socksAddr, user, pass st
 		dev.Close()
 		return fmt.Errorf("socks5 proxy: %w", err)
 	}
-	tunnel.T().SetProxy(proxy)
+	gate := bridge.NewGate(proxy)
+	tunnel.T().SetProxy(gate)
 
 	created, err := core.CreateStack(&core.Config{
 		LinkEndpoint:     dev,
@@ -112,6 +121,45 @@ func startTun2Socks(open func() (device.Device, error), socksAddr, user, pass st
 
 	tunDevice = dev
 	tunStack = created
+	tunGate = gate
+	return nil
+}
+
+// PauseTun2Socks cuts the bridge off from the SOCKS inbound while the tun
+// device stays up. Call it before [Stop] when another Xray is to take over: the
+// port is free from then on, and the bridge would hand the session's
+// credentials and traffic to whoever took it. What the bridge was carrying
+// ends, and new flows fail, until [ResumeTun2Socks].
+//
+// On an error the bridge goes on as it was.
+func PauseTun2Socks() error {
+	tunMu.Lock()
+	defer tunMu.Unlock()
+
+	if tunStack == nil {
+		return errors.New("tun2socks is not running")
+	}
+	return tunGate.Shut(pauseTimeout)
+}
+
+// ResumeTun2Socks points a paused bridge at the inbound of the Xray that took
+// over. Call it once that one is up. The address and the credentials need not
+// be the ones the bridge had.
+func ResumeTun2Socks(socksAddr, user, pass string) error {
+	tunMu.Lock()
+	defer tunMu.Unlock()
+
+	if tunStack == nil {
+		return errors.New("tun2socks is not running")
+	}
+	if socksAddr == "" {
+		return errors.New("empty socks address")
+	}
+	proxy, err := socks5.New(socksAddr, user, pass)
+	if err != nil {
+		return fmt.Errorf("socks5 proxy: %w", err)
+	}
+	tunGate.Open(proxy)
 	return nil
 }
 
@@ -131,6 +179,7 @@ func StopTun2Socks() {
 		tunStack.Close()
 		tunStack.Wait()
 		tunStack = nil
+		tunGate = nil
 	}
 }
 

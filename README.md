@@ -274,12 +274,15 @@ route is now, so a change of network does not strand the tunnel, and reports
 the tunnel as lost if its adapter goes away.
 
 `cmd=switch` moves a running tunnel to another server without taking it down.
-The adapter, its routes and the DNS rule stay; Xray is restarted on the same
-loopback inbound with the new server, the exit's host route is moved to it, and
-the core answers `event=switched` once the same probes a connect runs have
-passed. While Xray is down, apps' connections fail inside the tunnel instead of
-leaving by the machine's own address. The byte counters go on from where they
-were. No status is reported either side of it.
+The adapter, its routes and the DNS rule stay; Xray is restarted with the new
+server, the exit's host route is moved to it, and the core answers
+`event=switched` once the same probes a connect runs have passed. While Xray is
+down, apps' connections fail inside the tunnel instead of leaving by the
+machine's own address. Its SOCKS port is then free for anything on the machine
+to take, so the bridge is cut off from it first, which ends the connections it
+carried, and is then pointed at the port and the credentials of the next Xray.
+The byte counters go on from where they were. No status is reported either side
+of it.
 A failed switch is an `event=error` to the client that asked, and leaves the
 tunnel up carrying nothing until it is stopped or switched again.
 

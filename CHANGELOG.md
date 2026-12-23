@@ -7,8 +7,8 @@ why there are two namespaces.
 
 ## Unreleased
 
-Only the Windows core changes. The Apple provider gains the switch in Swift,
-on the same `-10` core.
+The Windows core changes, and the Android one gains two calls. The Apple
+provider gains the switch in Swift, on the same `-10` core.
 
 * Apple: a `VLESS_SWITCH` app message moves the running tunnel to another
   server without taking it down. The provider restarts Xray on the session's
@@ -38,6 +38,10 @@ on the same `-10` core.
   and the exit's host route moves with it. The byte counters go on across it.
   The answer is `event=switched` once the new server passes the connect's
   probes, or an `event=error` that leaves the tunnel up carrying nothing.
+* Android and Windows: `PauseTun2Socks` and `ResumeTun2Socks` cut the bridge off
+  from the SOCKS port while Xray is replaced, and point it at the next one's.
+  Left alone, the bridge hands the session's credentials and traffic to
+  whatever takes the port in between. The Windows core does this for a switch.
 
 ## 1.4.3 — 2026-12-01
 
