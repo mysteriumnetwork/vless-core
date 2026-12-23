@@ -43,6 +43,7 @@ import (
 
 	XRay "github.com/mysteriumnetwork/vless-core/xray-mobile"
 	"github.com/mysteriumnetwork/vless-core/xray-mobile/internal/control"
+	"github.com/mysteriumnetwork/vless-core/xray-mobile/internal/traffic"
 )
 
 // The tunnel's own parameters, matching what VlessVpnService hands
@@ -158,6 +159,9 @@ type socksEndpoint struct {
 // The running tunnel's, zero without one. Only Start, Switch and Stop touch
 // it, and the control loop runs those one at a time.
 var socks socksEndpoint
+
+// What the tunnel has carried, a switch or not.
+var totals = traffic.NewTotals(xrayCounters)
 
 func (engine) Version() string { return XRay.GetVersion() }
 
@@ -307,7 +311,7 @@ func (engine) Switch(ctx context.Context, rawConfig string) error {
 	}
 
 	// From here the tunnel carries nothing until the new server answers.
-	XRay.Stop()
+	totals.Carry(XRay.Stop)
 	// After the old proxy is gone and before the new one dials: the new
 	// exit's connection would otherwise be routed into the tunnel it carries.
 	if err := XRay.MoveExitRoute(exit); err != nil {
@@ -340,10 +344,14 @@ func (engine) Stop() {
 	XRay.UnconfigureTun()
 	XRay.StopTun2Socks()
 	XRay.Stop()
+	totals.Reset()
 	socks = socksEndpoint{}
 }
 
-func (engine) Stats() (uplink, downlink int64) {
+func (engine) Stats() (uplink, downlink int64) { return totals.Read() }
+
+// xrayCounters is what the running Xray has carried, zero without one.
+func xrayCounters() (uplink, downlink int64) {
 	for _, line := range strings.Split(XRay.QueryStats("proxy"), "\n") {
 		name, value, ok := strings.Cut(line, ">>>")
 		if !ok {
