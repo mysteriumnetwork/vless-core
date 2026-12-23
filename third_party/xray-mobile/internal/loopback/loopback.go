@@ -22,35 +22,49 @@ var localhost = net.IPv4(127, 0, 0, 1)
 // its own reservations, so after a refusal the other one chooses: asked again,
 // Windows tends to offer the next port in the same reserved block.
 func FreePort() (int, error) {
-	return freePort(bindTCP, bindUDP)
+	return freePort(binder{"tcp", bindTCP}, binder{"udp", bindUDP})
 }
 
 // binder takes a port on 127.0.0.1 for one protocol, any free one for 0, and
 // returns the port it took.
-type binder func(port int) (io.Closer, int, error)
+type binder struct {
+	protocol string
+	bind     func(port int) (io.Closer, int, error)
+}
+
+// refusal is a failed bind and the protocol it was for.
+type refusal struct {
+	protocol string
+	err      error
+}
 
 func freePort(choose, check binder) (int, error) {
-	var err error
+	var first, last *refusal
 	for range attempts {
 		var port int
-		if port, err = pair(choose, check); err == nil {
+		if port, last = pair(choose, check); last == nil {
 			return port, nil
+		}
+		if first == nil {
+			first = last
 		}
 		choose, check = check, choose
 	}
-	return 0, fmt.Errorf("no port both tcp and udp can bind in %d tries: %w", attempts, err)
+	// The protocols lead: the app's analytics keep 100 characters.
+	return 0, fmt.Errorf("%s refused first and %s last in %d tries: %w; %w",
+		first.protocol, last.protocol, attempts, first.err, last.err)
 }
 
 // pair has [choose] pick a port and checks that [check] can bind it too.
-func pair(choose, check binder) (int, error) {
-	first, port, err := choose(0)
+func pair(choose, check binder) (int, *refusal) {
+	first, port, err := choose.bind(0)
 	if err != nil {
-		return 0, err
+		return 0, &refusal{choose.protocol, err}
 	}
 	defer first.Close()
-	second, _, err := check(port)
+	second, _, err := check.bind(port)
 	if err != nil {
-		return 0, err
+		return 0, &refusal{check.protocol, err}
 	}
 	second.Close()
 	return port, nil

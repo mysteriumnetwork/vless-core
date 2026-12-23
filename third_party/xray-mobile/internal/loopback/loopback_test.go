@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"strings"
 	"testing"
 )
 
@@ -27,7 +26,10 @@ func TestTheFreePortTakesTCPAndUDP(t *testing.T) {
 	conn.Close()
 }
 
-var errReserved = errors.New("reserved")
+var (
+	errReserved  = errors.New("reserved")
+	errExhausted = errors.New("exhausted")
+)
 
 type closeFunc func() error
 
@@ -36,15 +38,19 @@ func (f closeFunc) Close() error { return f() }
 // fakeProtocol is one protocol as Windows presents it: asked for any port it
 // offers the next in sequence, and it refuses the ports reserved for it.
 type fakeProtocol struct {
-	next     int
-	reserved func(port int) bool
-	asked    int // binds to any port
-	open     int // sockets not yet closed
+	next      int
+	reserved  func(port int) bool
+	exhausted bool // has no port to offer
+	asked     int  // binds to any port
+	open      int  // sockets not yet closed
 }
 
 func (f *fakeProtocol) bind(port int) (io.Closer, int, error) {
 	if port == 0 {
 		f.asked++
+		if f.exhausted {
+			return nil, 0, errExhausted
+		}
 		port = f.next
 		f.next++
 	} else if f.reserved(port) {
@@ -60,7 +66,7 @@ func TestARefusedPortIsNotReturned(t *testing.T) {
 	tcp := &fakeProtocol{next: 50000, reserved: func(int) bool { return false }}
 	udp := &fakeProtocol{next: 60000, reserved: func(port int) bool { return port >= 50000 && port < 50100 }}
 
-	port, err := freePort(tcp.bind, udp.bind)
+	port, err := freePort(binder{"tcp", tcp.bind}, binder{"udp", udp.bind})
 	if err != nil {
 		t.Fatalf("freePort: %v", err)
 	}
@@ -75,20 +81,48 @@ func TestARefusedPortIsNotReturned(t *testing.T) {
 	}
 }
 
-func TestItGivesUpNamingBothProtocols(t *testing.T) {
+// Both ends of the search, because the first refusal is the reservation that
+// started it, and the protocols ahead of the reasons, which analytics cut off.
+func TestItGivesUpNamingTheFirstRefusalAndTheLast(t *testing.T) {
 	always := func(int) bool { return true }
 	tcp := &fakeProtocol{next: 50000, reserved: always}
 	udp := &fakeProtocol{next: 60000, reserved: always}
 
-	port, err := freePort(tcp.bind, udp.bind)
+	port, err := freePort(binder{"tcp", tcp.bind}, binder{"udp", udp.bind})
 	if err == nil {
 		t.Fatalf("freePort = %d, want an error", port)
 	}
-	if !errors.Is(err, errReserved) || !strings.Contains(err.Error(), "tcp and udp") {
-		t.Errorf("err = %v, want one naming tcp and udp and wrapping the refusal", err)
+	// udp refuses tcp's first choice, tcp the tenth and last of udp's.
+	want := "udp refused first and tcp last in 20 tries: port 50000: reserved; port 60009: reserved"
+	if err.Error() != want {
+		t.Errorf("err = %q\nwant  %q", err, want)
+	}
+	if !errors.Is(err, errReserved) {
+		t.Errorf("err = %v, want one wrapping the refusal", err)
 	}
 	if tries := tcp.asked + udp.asked; tries != attempts {
 		t.Errorf("tried %d ports, want %d", tries, attempts)
+	}
+	if tcp.open != 0 || udp.open != 0 {
+		t.Errorf("left open: %d tcp, %d udp", tcp.open, udp.open)
+	}
+}
+
+// A protocol with no port to offer refuses its own turn to choose.
+func TestAProtocolWithNothingToOfferIsTheOneNamed(t *testing.T) {
+	tcp := &fakeProtocol{next: 50000, reserved: func(int) bool { return false }}
+	udp := &fakeProtocol{reserved: func(int) bool { return true }, exhausted: true}
+
+	port, err := freePort(binder{"tcp", tcp.bind}, binder{"udp", udp.bind})
+	if err == nil {
+		t.Fatalf("freePort = %d, want an error", port)
+	}
+	want := "udp refused first and udp last in 20 tries: port 50000: reserved; exhausted"
+	if err.Error() != want {
+		t.Errorf("err = %q\nwant  %q", err, want)
+	}
+	if !errors.Is(err, errReserved) || !errors.Is(err, errExhausted) {
+		t.Errorf("err = %v, want one wrapping both refusals", err)
 	}
 	if tcp.open != 0 || udp.open != 0 {
 		t.Errorf("left open: %d tcp, %d udp", tcp.open, udp.open)
