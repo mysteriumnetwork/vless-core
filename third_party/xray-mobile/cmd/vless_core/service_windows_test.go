@@ -3,11 +3,14 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
+	"os"
 	"sync"
 	"testing"
 	"testing/synctest"
 
+	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
 
 	"github.com/mysteriumnetwork/vless-core/xray-mobile/internal/control"
@@ -159,6 +162,16 @@ func TestAnIdleServiceSaysItIsStoppingBeforeItIsDone(t *testing.T) {
 		close(engine.hold)
 		m.expectExit()
 	})
+}
+
+func TestAFailureKeepsTheSystemsOwnError(t *testing.T) {
+	taken := fmt.Errorf("listen: %w", &os.PathError{Op: "open", Path: pipePath, Err: windows.ERROR_ACCESS_DENIED})
+	if got := exitCode(taken); got != uint32(windows.ERROR_ACCESS_DENIED) {
+		t.Errorf("got %d, want ERROR_ACCESS_DENIED", got)
+	}
+	if got := exitCode(errors.New("no code in here")); got == 0 {
+		t.Error("a failure was reported as success")
+	}
 }
 
 func TestServiceRunning(t *testing.T) {

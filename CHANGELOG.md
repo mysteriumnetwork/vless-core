@@ -21,7 +21,8 @@ Windows only; the Apple and Android cores are unchanged.
   tunnel go to all of them, and what answers a request only to its sender. One
   that stops reading holds up neither the others nor a disconnect.
 * Windows: a machine shutdown takes the tunnel down in the preshutdown phase,
-  which waits for the service.
+  which waits for the service. Why the core could not start as a service is in
+  the Application event log, under `MysteriumVPNVless`.
 * The greeting, `event=ready`, now carries the current `status`.
 
 ## 1.4.3 — 2026-12-01

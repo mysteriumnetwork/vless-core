@@ -48,11 +48,15 @@ func runService() error {
 func listen() (net.Listener, error) {
 	descriptor, err := windows.SecurityDescriptorFromString(pipeSecurity)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("pipe security: %w", err)
 	}
-	// Fails if the name is taken: the pipe is created first-instance-only,
-	// and a squatter must not be mistaken for us.
-	return (&namedpipe.ListenConfig{SecurityDescriptor: descriptor}).Listen(pipePath)
+	// Fails if the name is taken, with ERROR_ACCESS_DENIED: the pipe is
+	// created first-instance-only, and a squatter must not be mistaken for us.
+	listener, err := (&namedpipe.ListenConfig{SecurityDescriptor: descriptor}).Listen(pipePath)
+	if err != nil {
+		return nil, fmt.Errorf("listen: %w", err)
+	}
+	return listener, nil
 }
 
 type service struct {
@@ -71,7 +75,8 @@ func (s service) Execute(
 	// can attach at once.
 	listener, err := s.listen()
 	if err != nil {
-		return false, uint32(windows.ERROR_PIPE_BUSY)
+		report(err)
+		return false, exitCode(err)
 	}
 
 	quit := make(chan struct{})
@@ -127,6 +132,16 @@ func (s service) Execute(
 			return false, 0
 		}
 	}
+}
+
+// exitCode is what the Service Control Manager is told of a failure: the
+// system's own error when there is one underneath.
+func exitCode(err error) uint32 {
+	var errno windows.Errno
+	if errors.As(err, &errno) && errno != 0 {
+		return uint32(errno)
+	}
+	return uint32(windows.ERROR_EXCEPTION_IN_SERVICE)
 }
 
 // serviceRunning is whether the service exists and is anything but stopped.
