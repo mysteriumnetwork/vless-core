@@ -221,7 +221,7 @@ func (e engine) Start(ctx context.Context, rawConfig string, onLost func(error))
 		return err
 	}
 
-	if err := XRay.ConfigureTun(XRay.TunNetConfig{
+	if err := XRay.ConfigureTun(ctx, XRay.TunNetConfig{
 		Address4: tunAddress4,
 		Address6: tunAddress6,
 		DNS:      tunDNS,

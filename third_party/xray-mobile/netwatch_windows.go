@@ -20,21 +20,33 @@ import (
 // traffic out through the physical interface instead.
 //
 // The first is repaired here. The second cannot be, so it is reported.
+//
+// So is IPv6 turning up outside a tunnel configured without it, from a dock
+// or a tethered phone say: nothing routes that IPv6 into the tunnel.
 
 const (
 	// A network switch arrives as a burst of changes, and the table is only
 	// worth reading once it has stopped moving.
 	watchSettle = 500 * time.Millisecond
-	// How long an adapter must stay missing to count as lost rather than as
-	// something passing.
+	// How long an adapter must stay missing, or IPv6 outside a tunnel without
+	// it stay there, to count as lost rather than as something passing.
 	watchRecheck = 3 * time.Second
 )
 
 // Guarded by netMu.
 var watch *tunWatch
 
+// Variables only so that tests can make them fail. Replaced under netMu.
+var (
+	registerRouteChange     = winipcfg.RegisterRouteChangeCallback
+	registerInterfaceChange = winipcfg.RegisterInterfaceChangeCallback
+	registerAddressChange   = winipcfg.RegisterUnicastAddressChangeCallback
+)
+
 type tunWatch struct {
-	luid   winipcfg.LUID
+	luid winipcfg.LUID
+	// Configured without IPv6, which holds only while nothing else has any.
+	noIPv6 bool
 	onLost func(error)
 
 	wake chan struct{}
@@ -42,38 +54,67 @@ type tunWatch struct {
 
 	routes     *winipcfg.RouteChangeCallback
 	interfaces *winipcfg.InterfaceChangeCallback
+	// Only without IPv6.
+	addresses *winipcfg.UnicastAddressChangeCallback
 }
 
-// startWatchLocked is best effort. A tunnel without a watcher is the tunnel
-// every release before this one had, so failing to register is said on stderr
-// and nothing more.
-func startWatchLocked(luid winipcfg.LUID, onLost func(error)) {
+// startWatchLocked is best effort for a tunnel with IPv6. Without a watcher it
+// is the tunnel every release before this one had, so failing to register is
+// said on stderr and nothing more.
+//
+// One without IPv6 is safe only while it is watched, so there any failure is
+// returned, with nothing left registered. So is IPv6 that turned up elsewhere
+// since [ConfigureTun] looked: with nothing registered yet, nothing said so.
+func startWatchLocked(luid winipcfg.LUID, noIPv6 bool, onLost func(error)) error {
 	stopWatchLocked()
 
 	w := &tunWatch{
 		luid:   luid,
+		noIPv6: noIPv6,
 		onLost: onLost,
 		wake:   make(chan struct{}, 1),
 		done:   make(chan struct{}),
 	}
 
-	var err error
-	w.routes, err = winipcfg.RegisterRouteChangeCallback(
-		func(winipcfg.MibNotificationType, *winipcfg.MibIPforwardRow2) { w.poke() })
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "vless_core: not watching routes: %v\n", err)
+	var failed error
+	registered := func(what string, err error) {
+		if err == nil {
+			return
+		}
+		fmt.Fprintf(os.Stderr, "vless_core: not watching %s: %v\n", what, err)
+		if failed == nil {
+			failed = fmt.Errorf("watch %s: %w", what, err)
+		}
 	}
-	w.interfaces, err = winipcfg.RegisterInterfaceChangeCallback(
+	var err error
+	w.routes, err = registerRouteChange(
+		func(winipcfg.MibNotificationType, *winipcfg.MibIPforwardRow2) { w.poke() })
+	registered("routes", err)
+	w.interfaces, err = registerInterfaceChange(
 		func(winipcfg.MibNotificationType, *winipcfg.MibIPInterfaceRow) { w.poke() })
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "vless_core: not watching interfaces: %v\n", err)
+	registered("interfaces", err)
+	if noIPv6 {
+		// A transition tunnel is there all along and counts from its first
+		// routable address, which need not come with a route.
+		w.addresses, err = registerAddressChange(
+			func(winipcfg.MibNotificationType, *winipcfg.MibUnicastIPAddressRow) { w.poke() })
+		registered("addresses", err)
+	}
+
+	if noIPv6 && failed == nil {
+		failed = ipv6ElsewhereOnMachine(luid)
+	}
+	if noIPv6 && failed != nil {
+		w.unregister()
+		return failed
 	}
 	if w.routes == nil && w.interfaces == nil {
-		return
+		return nil
 	}
 
 	watch = w
 	go w.run()
+	return nil
 }
 
 func stopWatchLocked() {
@@ -83,15 +124,22 @@ func stopWatchLocked() {
 	}
 	watch = nil
 	close(w.done)
-	// Unregister waits for callbacks already running. They only ever poke,
-	// which cannot block, so this is safe with the lock held. The goroutine
-	// is not waited for: it may be waiting for this same lock, and finds
-	// itself replaced once it has it.
+	// The goroutine is not waited for: it may be waiting for this same lock,
+	// and finds itself replaced once it has it.
+	w.unregister()
+}
+
+// unregister waits for callbacks already running. They only ever poke, which
+// cannot block, so this is safe with the lock held.
+func (w *tunWatch) unregister() {
 	if w.routes != nil {
 		_ = w.routes.Unregister()
 	}
 	if w.interfaces != nil {
 		_ = w.interfaces.Unregister()
+	}
+	if w.addresses != nil {
+		_ = w.addresses.Unregister()
 	}
 }
 
@@ -149,7 +197,8 @@ func (w *tunWatch) pause(d time.Duration) bool {
 	}
 }
 
-// check returns an error only for an adapter that is gone.
+// check returns an error only for what OnLost is told of: an adapter that is
+// gone, or IPv6 outside a tunnel without it.
 func (w *tunWatch) check() error {
 	netMu.Lock()
 	defer netMu.Unlock()
@@ -162,6 +211,11 @@ func (w *tunWatch) check() error {
 		return err
 	}
 	followDefaultRouteLocked(w.luid)
+	if w.noIPv6 {
+		if err := ipv6ElsewhereOnMachine(w.luid); err != nil {
+			return noIPv6Error(err)
+		}
+	}
 	return nil
 }
 
