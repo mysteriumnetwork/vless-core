@@ -1,6 +1,6 @@
 // Package loopback picks the port for Xray's SOCKS inbound. Kept apart from
-// the command so that it is tested on every platform, and so the Windows tests
-// that start Xray pick their ports the same way.
+// the command so that it is tested on every platform, and so the tests that start
+// Xray pick their ports the same way.
 package loopback
 
 import (

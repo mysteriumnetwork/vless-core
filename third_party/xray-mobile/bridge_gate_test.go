@@ -14,6 +14,7 @@ import (
 	"github.com/xjasonlyu/tun2socks/v2/proxy/socks5"
 
 	"github.com/mysteriumnetwork/vless-core/xray-mobile/internal/bridge"
+	"github.com/mysteriumnetwork/vless-core/xray-mobile/internal/loopback"
 )
 
 const patience = 5 * time.Second
@@ -123,9 +124,9 @@ func startXray(t *testing.T, port int, user, pass string) string {
 
 func freePort(t *testing.T) int {
 	t.Helper()
-	port, err := bridge.FreePort()
+	port, err := loopback.FreePort()
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("find a free port: %v", err)
 	}
 	return port
 }
