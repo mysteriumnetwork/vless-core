@@ -5,10 +5,13 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"syscall"
 	"testing"
 )
 
-// What Xray's SOCKS inbound does with the port: binds it for TCP and for UDP.
+// A smoke test on real sockets: binds the port for TCP and for UDP, as Xray's
+// SOCKS inbound does. Only Windows reserves ports for one protocol, so only
+// there could it catch a check that forgets one.
 func TestTheFreePortTakesTCPAndUDP(t *testing.T) {
 	port, err := FreePort()
 	if err != nil {
@@ -16,14 +19,27 @@ func TestTheFreePortTakesTCPAndUDP(t *testing.T) {
 	}
 	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: localhost, Port: port})
 	if err != nil {
+		skipIfTaken(t, err)
 		t.Fatalf("tcp could not bind port %d: %v", port, err)
 	}
 	defer listener.Close()
 	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: localhost, Port: port})
 	if err != nil {
+		skipIfTaken(t, err)
 		t.Fatalf("udp could not bind port %d: %v", port, err)
 	}
 	conn.Close()
+}
+
+// skipIfTaken skips when another process took the port after FreePort released
+// it. A reserved port is refused with WSAEACCES instead, and must still fail.
+func skipIfTaken(t *testing.T, err error) {
+	t.Helper()
+	// Windows returns its own code; syscall.EADDRINUSE is made up there.
+	const wsaEADDRINUSE = syscall.Errno(10048)
+	if errors.Is(err, syscall.EADDRINUSE) || errors.Is(err, wsaEADDRINUSE) {
+		t.Skipf("another process took the port: %v", err)
+	}
 }
 
 var (
