@@ -40,6 +40,7 @@ var watch *tunWatch
 var (
 	registerRouteChange     = winipcfg.RegisterRouteChangeCallback
 	registerInterfaceChange = winipcfg.RegisterInterfaceChangeCallback
+	registerAddressChange   = winipcfg.RegisterUnicastAddressChangeCallback
 )
 
 type tunWatch struct {
@@ -53,6 +54,8 @@ type tunWatch struct {
 
 	routes     *winipcfg.RouteChangeCallback
 	interfaces *winipcfg.InterfaceChangeCallback
+	// Only without IPv6.
+	addresses *winipcfg.UnicastAddressChangeCallback
 }
 
 // startWatchLocked is best effort for a tunnel with IPv6. Without a watcher it
@@ -89,6 +92,13 @@ func startWatchLocked(luid winipcfg.LUID, noIPv6 bool, onLost func(error)) error
 	w.interfaces, err = registerInterfaceChange(
 		func(winipcfg.MibNotificationType, *winipcfg.MibIPInterfaceRow) { w.poke() })
 	registered("interfaces", err)
+	if noIPv6 {
+		// A transition tunnel is there all along and counts from its first
+		// routable address, which need not come with a route.
+		w.addresses, err = registerAddressChange(
+			func(winipcfg.MibNotificationType, *winipcfg.MibUnicastIPAddressRow) { w.poke() })
+		registered("addresses", err)
+	}
 
 	if noIPv6 && failed != nil {
 		w.unregister()
@@ -123,6 +133,9 @@ func (w *tunWatch) unregister() {
 	}
 	if w.interfaces != nil {
 		_ = w.interfaces.Unregister()
+	}
+	if w.addresses != nil {
+		_ = w.addresses.Unregister()
 	}
 }
 

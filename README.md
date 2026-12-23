@@ -249,7 +249,8 @@ the tunnel as lost if its adapter goes away. On a PC with IPv6 switched off
 (`DisabledComponents`) the adapter gets no IPv6, and the tunnel goes without
 it only while nothing else on the machine has IPv6 either: otherwise the
 connect fails naming an interface that has some, and IPv6 that turns up
-elsewhere later is reported as the tunnel lost.
+elsewhere later is reported as the tunnel lost. Such a tunnel is not brought
+up where the core cannot register to be told of that.
 
 `internal/control` is the protocol and the ordering of starts and stops, and
 is tested on every platform. The files ending `_windows.go` are tested by the

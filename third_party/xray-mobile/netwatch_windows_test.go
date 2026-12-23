@@ -181,12 +181,12 @@ func TestTheWatcherReportsIPv6TurningUpOutsideATunnelWithoutIt(t *testing.T) {
 func fakeRegistration(t *testing.T, replace func()) {
 	t.Helper()
 	netMu.Lock()
-	routes, interfaces := registerRouteChange, registerInterfaceChange
+	routes, interfaces, addresses := registerRouteChange, registerInterfaceChange, registerAddressChange
 	replace()
 	netMu.Unlock()
 	t.Cleanup(func() {
 		netMu.Lock()
-		registerRouteChange, registerInterfaceChange = routes, interfaces
+		registerRouteChange, registerInterfaceChange, registerAddressChange = routes, interfaces, addresses
 		netMu.Unlock()
 	})
 }
@@ -201,6 +201,10 @@ func noInterfaceChanges(func(winipcfg.MibNotificationType, *winipcfg.MibIPInterf
 	return nil, errNotRegistered
 }
 
+func noAddressChanges(func(winipcfg.MibNotificationType, *winipcfg.MibUnicastIPAddressRow)) (*winipcfg.UnicastAddressChangeCallback, error) {
+	return nil, errNotRegistered
+}
+
 // Each kind of change is one that IPv6 can turn up by, so a tunnel without it
 // needs them all. One with it does as it did before there was a watcher.
 func TestOnlyATunnelWithoutIPv6NeedsItsWatcher(t *testing.T) {
@@ -212,9 +216,11 @@ func TestOnlyATunnelWithoutIPv6NeedsItsWatcher(t *testing.T) {
 	}{
 		{"routes", func() { registerRouteChange = noRouteChanges }, "watch routes: "},
 		{"interfaces", func() { registerInterfaceChange = noInterfaceChanges }, "watch interfaces: "},
+		{"addresses", func() { registerAddressChange = noAddressChanges }, "watch addresses: "},
 		{"all of them", func() {
 			registerRouteChange = noRouteChanges
 			registerInterfaceChange = noInterfaceChanges
+			registerAddressChange = noAddressChanges
 		}, "watch routes: "},
 	}
 	for _, tt := range tests {
@@ -235,6 +241,70 @@ func TestOnlyATunnelWithoutIPv6NeedsItsWatcher(t *testing.T) {
 				t.Error("the refused watcher was left running")
 			}
 		})
+	}
+}
+
+// A transition tunnel that gets its first routable address changes nothing but
+// its addresses. So the other notifications are registered here without being
+// passed on, and an address the test assigns has to be what wakes the watcher.
+func TestAnAddressAloneWakesTheWatcherOfATunnelWithoutIPv6(t *testing.T) {
+	_, luid := openAdapter(t)
+	var turnedUp atomic.Bool
+	fakeMachineIPv6(t, 0xff, func() error {
+		if turnedUp.Load() {
+			return errors.New("address on Teredo")
+		}
+		return nil
+	})
+	fakeRegistration(t, func() {
+		registerRouteChange = func(func(winipcfg.MibNotificationType, *winipcfg.MibIPforwardRow2)) (*winipcfg.RouteChangeCallback, error) {
+			return winipcfg.RegisterRouteChangeCallback(func(winipcfg.MibNotificationType, *winipcfg.MibIPforwardRow2) {})
+		}
+		registerInterfaceChange = func(func(winipcfg.MibNotificationType, *winipcfg.MibIPInterfaceRow)) (*winipcfg.InterfaceChangeCallback, error) {
+			return winipcfg.RegisterInterfaceChangeCallback(func(winipcfg.MibNotificationType, *winipcfg.MibIPInterfaceRow) {})
+		}
+	})
+	lost := make(chan error, 1)
+
+	netMu.Lock()
+	err := startWatchLocked(luid, true, func(err error) { lost <- err })
+	w := watch
+	netMu.Unlock()
+	if err != nil {
+		t.Fatalf("start the watcher: %v", err)
+	}
+	stop := func() {
+		netMu.Lock()
+		stopWatchLocked()
+		netMu.Unlock()
+	}
+	t.Cleanup(stop)
+
+	turnedUp.Store(true)
+	if err := luid.AddIPAddress(testTunAddress4); err != nil {
+		t.Fatalf("assign an address: %v", err)
+	}
+	select {
+	case err := <-lost:
+		if want := "no tunnel IPv6; address on Teredo"; err == nil || err.Error() != want {
+			t.Fatalf("reported %v, want %q", err, want)
+		}
+	case <-time.After(watchSettle + watchRecheck + 5*time.Second):
+		t.Fatal("the new address did not wake the watcher")
+	}
+
+	// Stopped, it is told of no more of them.
+	stop()
+	select {
+	case <-w.wake:
+	default:
+	}
+	if err := luid.DeleteIPAddress(testTunAddress4); err != nil {
+		t.Fatalf("take the address back: %v", err)
+	}
+	time.Sleep(time.Second)
+	if len(w.wake) != 0 {
+		t.Error("the stopped watcher is still told of address changes")
 	}
 }
 
