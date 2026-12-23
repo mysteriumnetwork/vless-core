@@ -137,6 +137,42 @@ func TestAStopCallsOffASwitchInFlight(t *testing.T) {
 	s.expect(status("disconnecting"), status("disconnected"), wire.Fields{"event": "stopped"})
 }
 
+// A switch leaves the tunnel its watcher, and what the watcher reports is still
+// about this tunnel: during the switch, once that is done, and after it.
+func TestALossDuringASwitchOrAfterItTakesTheTunnelDown(t *testing.T) {
+	lost := errors.New("no tunnel IPv6; enabled on Ethernet 2")
+	for name, during := range map[string]bool{"during": true, "after": false} {
+		t.Run(name, func(t *testing.T) {
+			engine := newEngine()
+			engine.switchHold = make(chan struct{})
+			s := serve(t, engine)
+
+			s.send(start)
+			s.expect(status("connecting"), wire.Fields{"event": "started"}, status("connected"))
+
+			s.send(wire.Fields{"cmd": "switch", "config": "{}", "id": "8"})
+			select {
+			case <-engine.switchEntered:
+			case <-time.After(patience):
+				t.Fatal("the engine was never asked to switch")
+			}
+			if during {
+				engine.lose(0, lost)
+			}
+			close(engine.switchHold)
+			s.expect(wire.Fields{"event": "switched", "id": "8"})
+			if !during {
+				engine.lose(0, lost)
+			}
+			s.expect(
+				wire.Fields{"event": "error", "message": "the tunnel was lost: no tunnel IPv6; enabled on Ethernet 2"},
+				status("disconnecting"),
+				status("disconnected"),
+			)
+		})
+	}
+}
+
 // A switch waits its turn behind a start, and runs against the tunnel that
 // start brought up.
 func TestASwitchQueuedBehindAStartRunsOnceItIsUp(t *testing.T) {
