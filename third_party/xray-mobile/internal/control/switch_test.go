@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mysteriumnetwork/vless-core/xray-mobile/internal/control"
 	"github.com/mysteriumnetwork/vless-core/xray-mobile/internal/wire"
 )
 
@@ -53,7 +54,7 @@ func TestASwitchWithoutAConfigNeverReachesTheEngine(t *testing.T) {
 	s.expect(status("connecting"), wire.Fields{"event": "started"}, status("connected"))
 
 	s.send(wire.Fields{"cmd": "switch", "id": "3"})
-	s.expect(wire.Fields{"event": "error", "id": "3", "message": "no config"})
+	s.expect(wire.Fields{"event": "error", "id": "3", "message": "no config", "intact": "true"})
 
 	if got := engine.switches(); len(got) != 0 {
 		t.Fatalf("engine switched %d times, want none", len(got))
@@ -79,6 +80,40 @@ func TestAFailedSwitchLeavesTheTunnelToTheNextStop(t *testing.T) {
 
 	s.send(stop)
 	s.expect(status("disconnecting"), status("disconnected"), wire.Fields{"event": "stopped"})
+}
+
+// Told apart, so that whoever asked knows whether it still has a tunnel: one
+// that failed before the old server was stopped has changed nothing. After one
+// that did not, there is no working server for a later one to leave alone.
+func TestAFailedSwitchSaysWhetherTheOldServerStillCarriesTheTunnel(t *testing.T) {
+	engine := newEngine()
+	s := serve(t, engine)
+
+	s.send(start)
+	s.expect(status("connecting"), wire.Fields{"event": "started"}, status("connected"))
+
+	untouched := control.Intact(errors.New("no such host"))
+	gone := errors.New("the new server refused the probe")
+	attempt := func(id string, err error, want wire.Fields) {
+		t.Helper()
+		engine.set(func(e *fakeEngine) { e.switchErr = err })
+		s.send(wire.Fields{"cmd": "switch", "config": "{}", "id": id})
+		want["id"] = id
+		s.expect(want)
+	}
+
+	attempt("1", untouched, wire.Fields{"event": "error", "message": "no such host", "intact": "true"})
+	attempt("2", gone, wire.Fields{"event": "error", "message": "the new server refused the probe"})
+	attempt("3", untouched, wire.Fields{"event": "error", "message": "no such host"})
+	attempt("4", nil, wire.Fields{"event": "switched"})
+	attempt("5", untouched, wire.Fields{"event": "error", "message": "no such host", "intact": "true"})
+
+	attempt("6", gone, wire.Fields{"event": "error", "message": "the new server refused the probe"})
+	s.send(stop)
+	s.expect(status("disconnecting"), status("disconnected"), wire.Fields{"event": "stopped"})
+	s.send(start)
+	s.expect(status("connecting"), wire.Fields{"event": "started"}, status("connected"))
+	attempt("7", untouched, wire.Fields{"event": "error", "message": "no such host", "intact": "true"})
 }
 
 // A disconnect must not wait out a switch that may be probing for seconds.

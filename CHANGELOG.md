@@ -37,7 +37,9 @@ provider gains the switch in Swift, on the same `-10` core.
   restarted with the new server behind the same adapter, routes and DNS rule,
   and the exit's host route moves with it. The byte counters go on across it.
   The answer is `event=switched` once the new server passes the connect's
-  probes, or an `event=error` that leaves the tunnel up carrying nothing.
+  probes, or an `event=error`, with `intact=true` when the old server still
+  carries the tunnel; without it the tunnel is up, carries nothing, and has to
+  be stopped and started.
 * Android and Windows: `PauseTun2Socks` and `ResumeTun2Socks` cut the bridge off
   from the SOCKS port while Xray is replaced, and point it at the next one's.
   Left alone, the bridge hands the session's credentials and traffic to

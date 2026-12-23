@@ -283,8 +283,13 @@ to take, so the bridge is cut off from it first, which ends the connections it
 carried, and is then pointed at the port and the credentials of the next Xray.
 The byte counters go on from where they were. No status is reported either side
 of it.
-A failed switch is an `event=error` to the client that asked, and leaves the
-tunnel up carrying nothing until it is stopped or switched again.
+
+A failed switch is an `event=error` to the client that asked, and does not take
+the tunnel down. With `intact=true` it failed before the old server was
+stopped, and the tunnel still carries traffic through it. Without it the tunnel
+carries nothing, and the way out is a `cmd=stop` and then a `cmd=start`.
+Another switch is not: the DNS rule sends the lookup for its server into the
+tunnel that carries nothing.
 
 `internal/control` is the protocol, the ordering of starts and stops, and the
 clients coming and going, and is tested on every platform. The files ending `_windows.go` are tested by the

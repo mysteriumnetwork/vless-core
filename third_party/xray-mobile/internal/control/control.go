@@ -41,13 +41,22 @@ type Engine interface {
 	// it down: what the system sees of the tunnel stays, and only the proxy
 	// behind it is replaced. It returns once the new server carries traffic.
 	// On an error the tunnel is left up carrying nothing, until it is
-	// stopped. It gives up early when ctx is cancelled.
+	// stopped, unless the error is [Intact]: the old server then still
+	// carries it. It gives up early when ctx is cancelled.
 	Switch(ctx context.Context, config string) error
 	// Stop tears everything down. Safe to call when nothing is up.
 	Stop()
 	Stats() (uplink, downlink int64)
 	Version() string
 }
+
+// Intact marks the error of a switch that failed before it touched the
+// tunnel.
+func Intact(err error) error { return &intactError{err} }
+
+type intactError struct{ error }
+
+func (e *intactError) Unwrap() error { return e.error }
 
 const (
 	// Configs run to a few KB, and percent-encoding inflates them further.
@@ -193,6 +202,9 @@ type loop struct {
 	// stop landing inside a start would leave it set.
 	running    bool
 	generation uint64
+	// A switch failed with the old server already gone. The tunnel carries
+	// nothing until it is stopped or a later switch goes through.
+	stranded bool
 
 	// The reader's way in to a start the worker is inside of.
 	cancelMu sync.Mutex
@@ -675,6 +687,7 @@ func (l *loop) start(req request, id string) {
 	}
 
 	l.running = true
+	l.stranded = false
 	l.reply(req.from, id, wire.Fields{"event": "started"})
 	l.setStatus("connected")
 }
@@ -692,7 +705,7 @@ func (l *loop) switchServer(req request, id string) {
 	}
 	config := req.fields["config"]
 	if config == "" {
-		l.reply(req.from, id, wire.Fields{"event": "error", "message": "no config"})
+		l.switchFailed(req, id, Intact(errors.New("no config")))
 		return
 	}
 
@@ -709,14 +722,31 @@ func (l *loop) switchServer(req request, id string) {
 		return
 	}
 	if err != nil {
-		// Left running, not taken down: the tunnel still holds the machine's
-		// traffic, and taking it down would send that traffic out by the real
-		// address. Whoever asked decides what follows, a stop or a start
-		// elsewhere, and is told here.
-		l.reply(req.from, id, wire.Fields{"event": "error", "message": err.Error()})
+		l.switchFailed(req, id, err)
 		return
 	}
+	l.stranded = false
 	l.reply(req.from, id, wire.Fields{"event": "switched"})
+}
+
+// switchFailed tells whoever asked for a switch that it did not happen, and
+// with intact=true that the tunnel still carries traffic through the server it
+// had.
+//
+// Left running either way, not taken down: the tunnel still holds the
+// machine's traffic, and taking it down would send that traffic out by the
+// real address. Whoever asked decides what follows. Without intact that is a
+// stop and then a start: a lookup for the next server would go into the tunnel
+// that carries nothing.
+func (l *loop) switchFailed(req request, id string, err error) {
+	fields := wire.Fields{"event": "error", "message": err.Error()}
+	var intact *intactError
+	if !errors.As(err, &intact) {
+		l.stranded = true
+	} else if !l.stranded {
+		fields["intact"] = "true"
+	}
+	l.reply(req.from, id, fields)
 }
 
 func (l *loop) stop() {

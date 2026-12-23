@@ -299,6 +299,22 @@ func TestAFailedStartIsExplainedOnlyToItsSender(t *testing.T) {
 	other.expect(status("connecting"), status("disconnected"))
 }
 
+// Without an id it reads like the loss of the tunnel, which is still up.
+func TestAFailedSwitchIsNewsOnlyToItsSender(t *testing.T) {
+	engine := newEngine()
+	engine.switchErr = errors.New("the new server refused the probe")
+	s := serveClients(t, engine, 0)
+	owner := s.attach("disconnected")
+	other := s.attach("disconnected")
+
+	connected(owner)
+	other.expect(status("connecting"), status("connected"))
+
+	other.send(wire.Fields{"cmd": "switch", "config": "{}"})
+	other.expect(wire.Fields{"event": "error", "message": "the new server refused the probe"})
+	owner.quiet()
+}
+
 func TestALostTunnelIsNewsToEveryone(t *testing.T) {
 	engine := newEngine()
 	s := serveClients(t, engine, 0)

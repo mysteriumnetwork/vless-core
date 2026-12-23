@@ -252,20 +252,25 @@ func (e engine) Start(ctx context.Context, rawConfig string, onLost func(error))
 // Switch replaces the proxy under a running tunnel. The adapter, its routes
 // and the DNS policy stay, so while Xray is down the machine's traffic still
 // goes into the tunnel and fails there, rather than leaving by its own
-// address. A failure leaves it that way, for the stop or the next attempt.
+// address.
+//
+// A failure past the stop leaves it that way, and what follows has to be a
+// stop and a start. Another switch is no way out: the DNS policy sends its
+// lookup into the tunnel that carries nothing, so only a server given by its
+// address would be found.
 func (engine) Switch(ctx context.Context, rawConfig string) error {
 	// Resolved through the tunnel that is still up: the DNS policy sends the
 	// lookup there, and the old server answers until it is stopped below.
 	proxy, err := prepare(ctx, rawConfig)
 	if err != nil {
-		return err
+		return control.Intact(err)
 	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return control.Intact(err)
 	}
 	// Before the old Xray lets go of its port.
 	if err := XRay.PauseTun2Socks(); err != nil {
-		return fmt.Errorf("pause the tun bridge: %w", err)
+		return control.Intact(fmt.Errorf("pause the tun bridge: %w", err))
 	}
 
 	// From here the tunnel carries nothing until the new server answers.
