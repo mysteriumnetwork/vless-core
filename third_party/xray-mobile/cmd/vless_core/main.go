@@ -42,6 +42,7 @@ import (
 	"golang.org/x/sys/windows/svc/eventlog"
 
 	XRay "github.com/mysteriumnetwork/vless-core/xray-mobile"
+	"github.com/mysteriumnetwork/vless-core/xray-mobile/internal/bridge"
 	"github.com/mysteriumnetwork/vless-core/xray-mobile/internal/control"
 	"github.com/mysteriumnetwork/vless-core/xray-mobile/internal/traffic"
 )
@@ -365,7 +366,7 @@ func prepare(ctx context.Context, rawConfig string) (proxyConfig, error) {
 
 	// After the lookup, which can take seconds: nothing holds the port until
 	// Xray does.
-	port, err := freePort()
+	port, err := bridge.FreePort()
 	if err != nil {
 		return proxyConfig{}, err
 	}
@@ -410,18 +411,6 @@ func resolveExit(ctx context.Context, server string) (netip.Addr, error) {
 		}
 	}
 	return netip.Addr{}, fmt.Errorf("%s has no ipv4 address", server)
-}
-
-// freePort asks the OS for one and hands it straight back. The window between
-// the two is a race in principle; in practice the port goes to Xray
-// immediately and nothing else on the machine is bidding for loopback ports.
-func freePort() (int, error) {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return 0, fmt.Errorf("reserve a loopback port: %w", err)
-	}
-	defer listener.Close()
-	return listener.Addr().(*net.TCPAddr).Port, nil
 }
 
 func credentials() (user, pass string, err error) {

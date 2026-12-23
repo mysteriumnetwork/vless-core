@@ -123,12 +123,11 @@ func startXray(t *testing.T, port int, user, pass string) string {
 
 func freePort(t *testing.T) int {
 	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	port, err := bridge.FreePort()
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer listener.Close()
-	return listener.Addr().(*net.TCPAddr).Port
+	return port
 }
 
 func socksTo(t *testing.T, addr, user, pass string) proxy.Proxy {
