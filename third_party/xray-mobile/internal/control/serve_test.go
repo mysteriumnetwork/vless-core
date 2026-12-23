@@ -493,12 +493,14 @@ func TestABacklogDoesNotHoldUpAStop(t *testing.T) {
 	other := s.attach("disconnected")
 
 	const backlog = 20
-	for range 1 + backlog {
+	eager.send(start)
+	eager.expect(status("connecting"))
+	for range backlog {
 		eager.send(start)
 	}
 	// All of it has been read once this comes back.
 	eager.send(wire.Fields{"cmd": "version", "id": "1"})
-	eager.expect(status("connecting"), wire.Fields{"event": "version", "id": "1", "version": "test"})
+	eager.expect(wire.Fields{"event": "version", "id": "1", "version": "test"})
 
 	other.expect(status("connecting"))
 	other.send(stop)
