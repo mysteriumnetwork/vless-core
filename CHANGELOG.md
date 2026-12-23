@@ -24,6 +24,11 @@ Windows only; the Apple and Android cores are unchanged.
   which waits for the service. Why the core could not start as a service is in
   the Application event log, under `MysteriumVPNVless`.
 * The greeting, `event=ready`, now carries the current `status`.
+* Windows: Xray's SOCKS inbound gets a loopback port that UDP can bind as well
+  as TCP. The port was checked for TCP alone, and Windows can reserve a port
+  for UDP alone (Hyper-V, WinNAT, WSL and Docker reserve ranges per protocol),
+  so a connect could fail with "listen udp 127.0.0.1:…: bind: An attempt was
+  made to access a socket in a way forbidden by its access permissions".
 
 ## 1.4.3 — 2026-12-01
 
