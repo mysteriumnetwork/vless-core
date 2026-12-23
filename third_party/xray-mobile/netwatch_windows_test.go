@@ -244,6 +244,34 @@ func TestOnlyATunnelWithoutIPv6NeedsItsWatcher(t *testing.T) {
 	}
 }
 
+// ConfigureTun looks for IPv6 elsewhere first and registers last. What turns
+// up in between wakes nobody, so it is looked for again.
+func TestIPv6ThatTurnsUpBeforeTheWatcherIsFound(t *testing.T) {
+	luid := physicalInterface(t)
+	turnedUp := false
+	fakeMachineIPv6(t, 0xff, func() error {
+		if turnedUp {
+			return errors.New("enabled on Ethernet 2")
+		}
+		return nil
+	})
+
+	netMu.Lock()
+	defer netMu.Unlock()
+	defer stopWatchLocked()
+
+	if err := startWatchLocked(luid, true, nil); err != nil {
+		t.Fatalf("refused while nothing else had IPv6: %v", err)
+	}
+	turnedUp = true
+	if err := startWatchLocked(luid, true, nil); err == nil || err.Error() != "enabled on Ethernet 2" {
+		t.Errorf("start the watcher = %v, want it refused for Ethernet 2", err)
+	}
+	if watch != nil {
+		t.Error("the refused watcher was left in place")
+	}
+}
+
 // A transition tunnel that gets its first routable address changes nothing but
 // its addresses. So the other notifications are registered here without being
 // passed on, and an address the test assigns has to be what wakes the watcher.

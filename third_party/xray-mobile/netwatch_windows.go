@@ -63,7 +63,8 @@ type tunWatch struct {
 // said on stderr and nothing more.
 //
 // One without IPv6 is safe only while it is watched, so there any failure is
-// returned, with nothing left registered.
+// returned, with nothing left registered. So is IPv6 that turned up elsewhere
+// since [ConfigureTun] looked: with nothing registered yet, nothing said so.
 func startWatchLocked(luid winipcfg.LUID, noIPv6 bool, onLost func(error)) error {
 	stopWatchLocked()
 
@@ -100,6 +101,9 @@ func startWatchLocked(luid winipcfg.LUID, noIPv6 bool, onLost func(error)) error
 		registered("addresses", err)
 	}
 
+	if noIPv6 && failed == nil {
+		failed = ipv6ElsewhereOnMachine(luid)
+	}
 	if noIPv6 && failed != nil {
 		w.unregister()
 		return failed
