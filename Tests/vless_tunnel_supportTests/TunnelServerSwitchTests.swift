@@ -214,6 +214,17 @@ final class LoopbackPortHoldTests: XCTestCase {
         return withLoopback(port) { Darwin.bind(fd, $0, $1) } == 0
     }
 
+    /// Tries for a while: Xray's side of a closed connection keeps the port a
+    /// moment longer, and would pass for the hold.
+    private func strangerEverGets(_ type: Int32, port: Int) -> Bool {
+        let deadline = Date().addingTimeInterval(0.5)
+        repeat {
+            if strangerGets(type, port: port) { return true }
+            usleep(10_000)
+        } while Date() < deadline
+        return false
+    }
+
     private func withLoopback(
         _ port: Int, _ body: (UnsafePointer<sockaddr>, socklen_t) -> Int32
     ) -> Int32 {
@@ -255,8 +266,8 @@ final class LoopbackPortHoldTests: XCTestCase {
 
         var hold: LoopbackPortHold? = try LoopbackPortHold(port: port)
         XRayStop()
-        XCTAssertFalse(strangerGets(SOCK_STREAM, port: port))
-        XCTAssertFalse(strangerGets(SOCK_DGRAM, port: port))
+        XCTAssertFalse(strangerEverGets(SOCK_STREAM, port: port))
+        XCTAssertFalse(strangerEverGets(SOCK_DGRAM, port: port))
 
         try startXray(prepared)
         withExtendedLifetime(hold) {}
