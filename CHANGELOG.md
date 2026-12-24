@@ -12,6 +12,17 @@ why there are two namespaces.
   for UDP alone (Hyper-V, WinNAT, WSL and Docker reserve ranges per protocol),
   so a connect could fail with "listen udp 127.0.0.1:…: bind: An attempt was
   made to access a socket in a way forbidden by its access permissions".
+* Windows: a PC with IPv6 switched off through `DisabledComponents` connects.
+  Its tunnel adapter gets no IPv6 interface, so assigning the tunnel's IPv6
+  address failed every connect with "set addresses: Element not found". IPv6
+  is now left out of the tunnel only when nothing else on the machine has it
+  either, so none can go around the tunnel; otherwise the connect fails and
+  names the interface that has IPv6. A tunnel up without IPv6 is reported lost
+  if IPv6 turns up elsewhere later, from a dock or a tethered phone say, and
+  the connect fails if Windows will not report such changes.
+* Windows: a new adapter's IP interfaces get up to five seconds to appear. Its
+  IPv6 is not waited for where `DisabledComponents` has it off, and a stop
+  during the wait ends it. Configuration errors name the address family.
 
 ## 1.4.3 — 2026-12-01
 

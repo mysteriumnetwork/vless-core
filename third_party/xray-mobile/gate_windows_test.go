@@ -157,7 +157,7 @@ func bringUp(t *testing.T, bridgePass func(real string) string) {
 		t.Skipf("no wintun adapter to test against: %v", err)
 	}
 
-	if err := ConfigureTun(TunNetConfig{
+	if err := ConfigureTun(context.Background(), TunNetConfig{
 		Address4: testTunAddress4,
 		Address6: testTunAddress6,
 		DNS:      []netip.Addr{testTunResolver},
