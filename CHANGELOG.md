@@ -20,6 +20,11 @@ why there are two namespaces.
   names the interface that has IPv6. A tunnel up without IPv6 is reported lost
   if IPv6 turns up elsewhere later, from a dock or a tethered phone say, and
   the connect fails if Windows will not report such changes.
+* iOS and macOS: the error a failed start or a lost tunnel ends with reaches
+  the app as text. The app reads it back with `fetchLastDisconnectError`,
+  which hands over an archived copy, and the provider's errors were Swift
+  enums: they arrived as "TunnelRuntimeError error 1", a probe failure's
+  reason gone.
 * Windows: a new adapter's IP interfaces get up to five seconds to appear. Its
   IPv6 is not waited for where `DisabledComponents` has it off, and a stop
   during the wait ends it. Configuration errors name the address family.
