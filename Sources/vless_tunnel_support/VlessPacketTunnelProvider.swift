@@ -40,8 +40,12 @@ open class VlessPacketTunnelProvider: NEPacketTunnelProvider {
 
     override open func startTunnel(
         options _: [String: NSObject]?,
-        completionHandler: @escaping (Error?) -> Void
+        completionHandler startCompleted: @escaping (Error?) -> Void
     ) {
+        // Every failure below is read back by the app, so each one goes out archivable.
+        let completionHandler: (Error?) -> Void = { error in
+            startCompleted(error.map(TunnelErrorReporting.archivable))
+        }
         os_log("[TUNNEL] startTunnel", log: log, type: .info)
         stopSignal.reset()
 
@@ -255,7 +259,8 @@ open class VlessPacketTunnelProvider: NEPacketTunnelProvider {
         guard started else { return }
         os_log("[TUNNEL] tun2socks exited unexpectedly: %d", log: log, type: .error, code)
         teardown()
-        cancelTunnelWithError(TunnelRuntimeError.workerExited(code: code))
+        let failure = TunnelRuntimeError.workerExited(code: code)
+        cancelTunnelWithError(TunnelErrorReporting.archivable(failure))
     }
 
     private func teardown() {
