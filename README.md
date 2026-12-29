@@ -266,6 +266,10 @@ go through the tunnel for all programs either way: one service of Windows looks
 them up for everybody. The core itself must not be included, or its connection
 to the exit would go into the tunnel it carries.
 
+With `included` programs the DNS rule is not the last step of a start. It goes
+in before the split and out after it, as the split blocks the servers that
+Windows asks without the rule.
+
 A start with `included` programs fails on a machine whose group policies have a
 table of rules for names: lookups would not work reliably there.
 
