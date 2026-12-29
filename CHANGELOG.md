@@ -12,9 +12,11 @@ why there are two namespaces.
   Windows 11 24H2 or Windows Server 2025, where it works without a driver; on an
   older Windows such a start fails and says so. With `included` it also fails on
   a machine whose group policies have a table of rules for names.
-* Windows: names are found again right after a disconnect. Now and then Windows
-  missed that the DNS policy was gone and kept asking the tunnel's resolver, so
-  lookups kept failing. It is now told about each change.
+* Windows: names are found again right after a disconnect. Lookups that the
+  tunnel's resolver had not answered by then took 12 seconds to fail, so it now
+  gets a moment for them, which makes a disconnect 0.3 seconds longer. And now
+  and then Windows missed that the DNS policy was gone and kept asking that
+  resolver. It is now told about each change.
 
 ## 1.4.4 — 2026-12-28
 

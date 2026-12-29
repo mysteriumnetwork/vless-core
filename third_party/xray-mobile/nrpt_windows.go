@@ -5,8 +5,10 @@ import (
 	"net/netip"
 	"os"
 	"strings"
+	"time"
 	"unsafe"
 
+	"github.com/mysteriumnetwork/wireguard_svc/splittunnel"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
@@ -189,22 +191,42 @@ func nrptBaseKey() string {
 	return nrptPolicyKeyPath
 }
 
-// removeNRPT drops the rule. Safe to call when none is installed.
-func removeNRPT() {
-	deleteNRPTRule(nrptRuleName)
+// How long the resolver gets for its last answers, see [leaveResolverLocked].
+const lastAnswers = 300 * time.Millisecond
+
+// leaveResolverLocked drops the rule while the tunnel still works, and gives the
+// lookups that its resolver has by then a moment to end. Without an answer each
+// would take 12 seconds to fail.
+func leaveResolverLocked() {
+	if splitMode == splittunnel.Include {
+		// It blocks the servers that Windows asks without the rule.
+		stopSplitLocked()
+	}
+	if removeNRPT() {
+		time.Sleep(lastAnswers)
+	}
 }
 
-func deleteNRPTRule(rule string) {
+// removeNRPT drops the rule and reports whether there was one.
+func removeNRPT() bool {
+	return deleteNRPTRule(nrptRuleName)
+}
+
+func deleteNRPTRule(rule string) bool {
 	// From both tables rather than from whichever one nrptBaseKey picks now:
 	// the Group Policy table can appear or disappear between applying a rule
 	// and dropping it, and the copy left behind would be the one still in
 	// force.
+	found := false
 	for _, base := range []string{nrptLocalKeyPath, nrptPolicyKeyPath} {
-		_ = registry.DeleteKey(registry.LOCAL_MACHINE, base+`\`+rule)
+		if registry.DeleteKey(registry.LOCAL_MACHINE, base+`\`+rule) == nil {
+			found = true
+		}
 	}
 	// Deleting the key is what lifts the policy; the flush drops answers
 	// resolved while it was in force.
 	nrptChanged()
+	return found
 }
 
 // nrptChanged has Windows go by the tables as they are now.

@@ -285,11 +285,10 @@ func unconfigureLocked(luid winipcfg.LUID) {
 	// The watcher before anything it watches, or it would read this teardown
 	// as the adapter being lost.
 	stopWatchLocked()
-	leaveResolverLocked()
 	// Then the policy. It outlives the adapter, so leaving it in place while
 	// the rest goes would point every lookup on the machine at a resolver
 	// reached through a tunnel that no longer exists.
-	removeNRPT()
+	leaveResolverLocked()
 	_ = luid.FlushDNS(windows.AF_INET)
 	_ = luid.FlushRoutes(windows.AF_UNSPEC)
 	_ = luid.FlushIPAddresses(windows.AF_UNSPEC)

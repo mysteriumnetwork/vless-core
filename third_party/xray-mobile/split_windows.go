@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/netip"
 	"os"
-	"time"
 
 	"github.com/mysteriumnetwork/wireguard_svc/splittunnel"
 	"golang.zx2c4.com/wireguard/windows/tunnel/winipcfg"
@@ -27,9 +26,6 @@ var (
 	splitSession *splittunnel.Session
 	splitMode    splittunnel.Mode
 )
-
-// How long the resolver gets for its last answers, see [leaveResolverLocked].
-const lastAnswers = 300 * time.Millisecond
 
 // startSplitLocked keeps some programs out of the tunnel, or all others.
 func startSplitLocked(luid winipcfg.LUID, cfg TunNetConfig) error {
@@ -77,18 +73,4 @@ func splitNames(servers []netip.Addr) error {
 func stopSplitLocked() {
 	splitSession.Close()
 	splitSession, splitMode = nil, 0
-}
-
-// leaveResolverLocked is the first step in taking down a tunnel for included
-// programs, while it still works. The split goes before the DNS policy, as it
-// blocks the servers that Windows asks without it. The lookups that the
-// tunnel's resolver has by then get a moment to end: without an answer each
-// would take 12 seconds to fail.
-func leaveResolverLocked() {
-	if splitMode != splittunnel.Include {
-		return
-	}
-	stopSplitLocked()
-	removeNRPT()
-	time.Sleep(lastAnswers)
 }

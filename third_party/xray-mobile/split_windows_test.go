@@ -205,39 +205,58 @@ func TestATunnelIsForTheProgramsItIsTold(t *testing.T) {
 }
 
 // Without an answer Windows gives up on a lookup after 12 seconds only. The stop
-// of such a tunnel gave it two reasons to wait: it had missed that the policy is
-// gone, and the resolver went with some questions still open.
-func TestLookupsGoOnWhenATunnelForSomeProgramsStops(t *testing.T) {
-	requireSplit(t)
-	for round := range 3 {
-		bringUp(t, func(real string) string { return real },
-			filepath.Join(os.Getenv("SystemRoot"), "System32", "curl.exe"))
-		look := func(name string) ([]string, time.Duration) {
-			started := time.Now()
-			// Windows asks for everybody, so it does not matter who wants to know.
-			found, _ := net.LookupHost(fmt.Sprintf("%s.%d.%s", name, round, gateName))
-			return found, time.Since(started)
-		}
-		if found, took := look("before"); len(found) == 0 {
-			t.Errorf("the resolver of the tunnel is not asked, a lookup took %s", took)
-		}
-
-		var done atomic.Bool
-		var lines sync.WaitGroup
-		for line := range 4 {
-			lines.Go(func() {
-				for i := 0; !done.Load(); i++ {
-					if _, took := look(fmt.Sprintf("lookup-%d-%d", line, i)); took > 4*time.Second {
-						t.Errorf("a lookup took %s", took.Round(time.Millisecond))
-					}
+// of a tunnel gave it two reasons to wait: it had missed that the policy is gone,
+// and the resolver went with some questions still open.
+func TestLookupsGoOnWhenATunnelStops(t *testing.T) {
+	tunnel := func(t *testing.T, included ...string) {
+		bringUp(t, func(real string) string { return real }, included...)
+	}
+	round := 0
+	for name, start := range map[string]func(*testing.T){
+		"all programs": func(t *testing.T) {
+			tunnel(t)
+			if err := ApplyDNSPolicy([]netip.Addr{testTunResolver}); err != nil {
+				takeDown()
+				t.Fatal(err)
+			}
+		},
+		// Windows asks for everybody, so it does not matter that this is another one.
+		"only one": func(t *testing.T) {
+			requireSplit(t)
+			tunnel(t, filepath.Join(os.Getenv("SystemRoot"), "System32", "curl.exe"))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for range 3 {
+				round++
+				start(t)
+				look := func(what string) ([]string, time.Duration) {
+					started := time.Now()
+					found, _ := net.LookupHost(fmt.Sprintf("%s.%d.%s", what, round, gateName))
+					return found, time.Since(started)
 				}
-			})
-		}
-		time.Sleep(500 * time.Millisecond)
-		takeDown()
-		time.Sleep(500 * time.Millisecond)
-		done.Store(true)
-		lines.Wait()
+				if found, took := look("before"); len(found) == 0 {
+					t.Errorf("the resolver of the tunnel is not asked, a lookup took %s", took)
+				}
+
+				var done atomic.Bool
+				var lines sync.WaitGroup
+				for line := range 4 {
+					lines.Go(func() {
+						for i := 0; !done.Load(); i++ {
+							if _, took := look(fmt.Sprintf("lookup-%d-%d", line, i)); took > 4*time.Second {
+								t.Errorf("a lookup took %s", took.Round(time.Millisecond))
+							}
+						}
+					})
+				}
+				time.Sleep(500 * time.Millisecond)
+				takeDown()
+				time.Sleep(500 * time.Millisecond)
+				done.Store(true)
+				lines.Wait()
+			}
+		})
 	}
 }
 
