@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mysteriumnetwork/wireguard_svc/splittunnel"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 	"golang.zx2c4.com/wireguard/windows/tunnel/winipcfg"
@@ -91,7 +92,11 @@ type TunNetConfig struct {
 	// default route as two halves, for both families. A test names something
 	// narrower, so that it does not take the machine's own traffic with it.
 	Routes []netip.Prefix
-	MTU    uint32
+	// Excluded programs go around the tunnel. Included ones are the only ones
+	// in it, and everything is routed for them alone. At most one of the two;
+	// see [splittunnel.Config] for how programs are named.
+	Excluded, Included []string
+	MTU                uint32
 	// OnLost is told when the adapter goes away under a configured tunnel, or
 	// IPv6 turns up outside one configured without it, at most once. Nothing
 	// else would say so: traffic leaves through the physical interface, and
@@ -109,8 +114,8 @@ type TunNetConfig struct {
 // outlives the call. Cancelling ctx ends the wait for the adapter's IP
 // interfaces, before anything is configured.
 //
-// It does not install the DNS policy. That is [ApplyDNSPolicy], and it comes
-// last.
+// It does not install the DNS policy, except for included programs. That is
+// [ApplyDNSPolicy], and it comes last.
 func ConfigureTun(ctx context.Context, cfg TunNetConfig) error {
 	netMu.Lock()
 	defer netMu.Unlock()
@@ -202,8 +207,16 @@ func ConfigureTun(ctx context.Context, cfg TunNetConfig) error {
 		}
 	}
 
-	routes := cfg.Routes
-	if routes == nil {
+	// Before the routes: a connection stays where it was opened.
+	if err := startSplitLocked(luid, cfg); err != nil {
+		unconfigureLocked(luid)
+		return err
+	}
+
+	routes, metric := cfg.Routes, uint32(0)
+	if len(cfg.Included) > 0 {
+		routes, metric = includedRoutes, splittunnel.DefaultRouteMetric
+	} else if routes == nil {
 		routes = defaultHalves
 	}
 	for _, route := range routes {
@@ -216,7 +229,7 @@ func ConfigureTun(ctx context.Context, cfg TunNetConfig) error {
 		}
 		// Named individually: one prefix failing says which family and which
 		// half, where the batch call could only say that something did.
-		if err := luid.AddRoute(route, hop, 0); err != nil {
+		if err := luid.AddRoute(route, hop, metric); err != nil {
 			unconfigureLocked(luid)
 			return fmt.Errorf("add %s route %s: %w", ipVersion(route.Addr().Is6()), route, err)
 		}
@@ -258,6 +271,7 @@ func UnconfigureTun() {
 		// are not covered by that, so they still have to go.
 		stopWatchLocked()
 		removeNRPT()
+		stopSplitLocked()
 		removeExitRouteLocked()
 		return
 	}
@@ -278,6 +292,7 @@ func unconfigureLocked(luid winipcfg.LUID) {
 	_ = luid.FlushDNS(windows.AF_INET)
 	_ = luid.FlushRoutes(windows.AF_UNSPEC)
 	_ = luid.FlushIPAddresses(windows.AF_UNSPEC)
+	stopSplitLocked()
 	removeExitRouteLocked()
 }
 

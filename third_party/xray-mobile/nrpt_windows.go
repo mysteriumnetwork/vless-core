@@ -62,6 +62,8 @@ const (
 // process, so it goes in only once the tunnel is known to carry traffic.
 // Until then lookups go where they went before the connect, which nobody was
 // promised otherwise.
+//
+// A tunnel for included programs has it from [ConfigureTun], and needs no call.
 func ApplyDNSPolicy(servers []netip.Addr) error {
 	netMu.Lock()
 	defer netMu.Unlock()

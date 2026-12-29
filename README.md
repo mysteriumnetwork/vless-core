@@ -252,10 +252,27 @@ connect fails naming an interface that has some, and IPv6 that turns up
 elsewhere later is reported as the tunnel lost. Such a tunnel is not brought
 up where the core cannot register to be told of that.
 
+A tunnel can be for some programs only. `start` takes one of two lists, a path
+per line:
+
+- `excluded` programs use the normal connection, all others the tunnel.
+- `included` programs use the tunnel, all others the normal connection.
+
+A path names an executable or, with a `*` at its end, everything that begins
+like it, such as a folder. The work is done by the package `splittunnel` of
+[wireguard_svc](https://github.com/mysteriumnetwork/wireguard_svc), which the
+WireGuard service uses too; what to expect of it is in the README there. Names
+go through the tunnel for all programs either way: one service of Windows looks
+them up for everybody. The core itself must not be included, or its connection
+to the exit would go into the tunnel it carries.
+
+A start with `included` programs fails on a machine whose group policies have a
+table of rules for names: lookups would not work reliably there.
+
 `internal/control` is the protocol and the ordering of starts and stops, and
 is tested on every platform. The files ending `_windows.go` are tested by the
-`windows` CI job against a real registry and route table. Nothing in CI brings
-a tunnel up: that needs the wintun driver and an exit.
+`windows` CI jobs against a real registry, route table and wintun adapter, but
+without an exit: nothing in CI connects to one.
 
 ### Publishing a new core
 

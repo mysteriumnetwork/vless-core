@@ -5,6 +5,14 @@ Each one names the `xray-v*` core release it pins; Android and Windows track
 that tag directly rather than this version. See **Releases** in the README for
 why there are two namespaces.
 
+## Unreleased
+
+* Windows: split tunneling. `start` takes the programs that go around the tunnel
+  (`excluded`) or the only ones in it (`included`), one path per line. It needs
+  Windows 11 24H2 or Windows Server 2025, where it works without a driver; on an
+  older Windows such a start fails and says so. With `included` it also fails on
+  a machine whose group policies have a table of rules for names.
+
 ## 1.4.4 — 2026-12-28
 
 Core `xray-v26.3.27-10` on Apple, `-12` on Windows, `-11` on Android.

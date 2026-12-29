@@ -20,6 +20,15 @@ import (
 	"github.com/mysteriumnetwork/vless-core/xray-mobile/internal/wire"
 )
 
+// Split says which programs the tunnel is for, each by its full path or, with a
+// trailing *, several by how their paths begin. With neither it is for all.
+type Split struct {
+	// Excluded go around the tunnel.
+	Excluded []string
+	// Included are the only ones in it.
+	Included []string
+}
+
 // Engine is the tunnel, as far as the protocol is concerned.
 //
 // Start and Stop are only ever called one at a time. Stats and Version can
@@ -31,7 +40,7 @@ type Engine interface {
 	//
 	// onLost is how a tunnel that later goes away on its own is reported. It
 	// may be called from any goroutine and does not block.
-	Start(ctx context.Context, config string, onLost func(error)) error
+	Start(ctx context.Context, config string, split Split, onLost func(error)) error
 	// Stop tears everything down. Safe to call when nothing is up.
 	Stop()
 	Stats() (uplink, downlink int64)
@@ -236,6 +245,13 @@ func (l *loop) start(req request, id string) {
 		return
 	}
 
+	split := Split{Excluded: lines(req.fields["excluded"]), Included: lines(req.fields["included"])}
+	if len(split.Excluded) > 0 && len(split.Included) > 0 {
+		l.reply(id, wire.Fields{"event": "error", "message": "programs are either excluded or included"})
+		l.emit(wire.Fields{"event": "status", "status": "disconnected"})
+		return
+	}
+
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	l.cancelMu.Lock()
@@ -263,7 +279,7 @@ func (l *loop) start(req request, id string) {
 	// watcher too, and its loss must not be taken for the next one's.
 	l.generation++
 	generation := l.generation
-	err := l.engine.Start(ctx, config, func(err error) {
+	err := l.engine.Start(ctx, config, split, func(err error) {
 		l.reportLoss(lostTunnel{generation: generation, err: err})
 	})
 
@@ -285,6 +301,14 @@ func (l *loop) start(req request, id string) {
 	l.running = true
 	l.reply(id, wire.Fields{"event": "started"})
 	l.emit(wire.Fields{"event": "status", "status": "connected"})
+}
+
+// lines is a list in a field. No path can hold a line break.
+func lines(field string) []string {
+	if field == "" {
+		return nil
+	}
+	return strings.Split(field, "\n")
 }
 
 func (l *loop) stop() {

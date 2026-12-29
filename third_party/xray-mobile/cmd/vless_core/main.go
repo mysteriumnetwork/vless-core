@@ -105,7 +105,7 @@ type engine struct{}
 
 func (engine) Version() string { return XRay.GetVersion() }
 
-func (engine) Start(ctx context.Context, rawConfig string, onLost func(error)) (err error) {
+func (engine) Start(ctx context.Context, rawConfig string, split control.Split, onLost func(error)) (err error) {
 	// Checked up front so the failure names the cause. Without it the first
 	// symptom is ACCESS_DENIED from wintun's adapter creation, several steps
 	// further in and far less obviously about privileges.
@@ -180,6 +180,8 @@ func (engine) Start(ctx context.Context, rawConfig string, onLost func(error)) (
 		Address6: tunAddress6,
 		DNS:      tunDNS,
 		ExitIP:   exit,
+		Excluded: split.Excluded,
+		Included: split.Included,
 		MTU:      tunMTU,
 		OnLost:   onLost,
 	}); err != nil {
@@ -213,8 +215,11 @@ func (engine) Start(ctx context.Context, rawConfig string, onLost func(error)) (
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := XRay.ApplyDNSPolicy(tunDNS); err != nil {
-		return fmt.Errorf("dns policy: %w", err)
+	// ConfigureTun has done it for included programs, which cannot wait.
+	if len(split.Included) == 0 {
+		if err := XRay.ApplyDNSPolicy(tunDNS); err != nil {
+			return fmt.Errorf("dns policy: %w", err)
+		}
 	}
 	return nil
 }
