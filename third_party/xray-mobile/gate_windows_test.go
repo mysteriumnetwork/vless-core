@@ -69,7 +69,8 @@ func localUpstream(t *testing.T) netip.AddrPort {
 				// The name again by pointer, A, IN, a minute, 192.0.2.1.
 				reply = append(reply, 0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 192, 0, 2, 1)
 			}
-			_, _ = conn.WriteToUDPAddrPort(reply, from)
+			// Like one far away, so that some questions are always on their way.
+			time.AfterFunc(100*time.Millisecond, func() { _, _ = conn.WriteToUDPAddrPort(reply, from) })
 		}
 	}()
 	return conn.LocalAddr().(*net.UDPAddr).AddrPort()
@@ -126,7 +127,7 @@ func secret(t *testing.T) string {
 // bringUp starts Xray, the bridge and the adapter the way the core does, up
 // to the point where it asks whether the tunnel is ready. [bridgePass] is the
 // password the bridge presents to Xray, which a test can get wrong.
-func bringUp(t *testing.T, bridgePass func(real string) string) {
+func bringUp(t *testing.T, bridgePass func(real string) string, included ...string) {
 	t.Helper()
 	requireElevated(t)
 
@@ -163,6 +164,7 @@ func bringUp(t *testing.T, bridgePass func(real string) string) {
 		DNS:      []netip.Addr{testTunResolver},
 		MTU:      1500,
 		Routes:   testRoutes,
+		Included: included,
 	}); err != nil {
 		StopTun2Socks()
 		Stop()

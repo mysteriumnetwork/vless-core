@@ -3,6 +3,7 @@ package XRay
 import (
 	"fmt"
 	"net/netip"
+	"os"
 	"strings"
 	"unsafe"
 
@@ -121,7 +122,7 @@ func writeNRPTRule(base, rule string, namespaces []string, servers []netip.Addr)
 
 	// Answers cached before the rule was installed were resolved by whoever
 	// the adapter pointed at, and would keep being served from the cache.
-	flushDNSCache()
+	nrptChanged()
 	return nil
 }
 
@@ -203,7 +204,38 @@ func deleteNRPTRule(rule string) {
 	}
 	// Deleting the key is what lifts the policy; the flush drops answers
 	// resolved while it was in force.
+	nrptChanged()
+}
+
+// nrptChanged has Windows go by the tables as they are now.
+//
+// It watches them itself, but while names are being looked up it misses a
+// change now and then, and a rule that is gone stays in force. So it is told.
+func nrptChanged() {
+	if err := tellDNSClient(); err != nil {
+		fmt.Fprintf(os.Stderr, "vless_core: windows may keep to the old dns policy: %v\n", err)
+	}
 	flushDNSCache()
+}
+
+func tellDNSClient() error {
+	manager, err := windows.OpenSCManager(nil, nil, windows.SC_MANAGER_CONNECT)
+	if err != nil {
+		return err
+	}
+	defer windows.CloseServiceHandle(manager)
+	name, err := windows.UTF16PtrFromString("Dnscache")
+	if err != nil {
+		return err
+	}
+	// All that Windows grants an administrator for this one.
+	service, err := windows.OpenService(manager, name, windows.SERVICE_PAUSE_CONTINUE)
+	if err != nil {
+		return err
+	}
+	defer windows.CloseServiceHandle(service)
+	var status windows.SERVICE_STATUS
+	return windows.ControlService(service, windows.SERVICE_CONTROL_PARAMCHANGE, &status)
 }
 
 var procDnsFlushResolverCache = windows.NewLazySystemDLL("dnsapi.dll").

@@ -10,6 +10,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -69,12 +71,7 @@ func arrivals(dev wgtun.Device) <-chan string {
 // it up right, with its adapter, its routes and in its order.
 func TestATunnelIsForTheProgramsItIsTold(t *testing.T) {
 	dev, luid := openAdapter(t)
-	if !splittunnel.Supported() {
-		if os.Getenv(requireWintun) != "" {
-			t.Fatalf("windows %s cannot split", windowsBuild())
-		}
-		t.Skip("this Windows cannot split")
-	}
+	requireSplit(t)
 	texts := arrivals(dev)
 
 	self, err := os.Executable()
@@ -205,6 +202,54 @@ func TestATunnelIsForTheProgramsItIsTold(t *testing.T) {
 	table.Close()
 	defer registry.DeleteKey(registry.LOCAL_MACHINE, nrptPolicyKeyPath)
 	refuses("group policies for names", list...)
+}
+
+// Without an answer Windows gives up on a lookup after 12 seconds only. The stop
+// of such a tunnel gave it two reasons to wait: it had missed that the policy is
+// gone, and the resolver went with some questions still open.
+func TestLookupsGoOnWhenATunnelForSomeProgramsStops(t *testing.T) {
+	requireSplit(t)
+	for round := range 3 {
+		bringUp(t, func(real string) string { return real },
+			filepath.Join(os.Getenv("SystemRoot"), "System32", "curl.exe"))
+		look := func(name string) ([]string, time.Duration) {
+			started := time.Now()
+			// Windows asks for everybody, so it does not matter who wants to know.
+			found, _ := net.LookupHost(fmt.Sprintf("%s.%d.%s", name, round, gateName))
+			return found, time.Since(started)
+		}
+		if found, took := look("before"); len(found) == 0 {
+			t.Errorf("the resolver of the tunnel is not asked, a lookup took %s", took)
+		}
+
+		var done atomic.Bool
+		var lines sync.WaitGroup
+		for line := range 4 {
+			lines.Go(func() {
+				for i := 0; !done.Load(); i++ {
+					if _, took := look(fmt.Sprintf("lookup-%d-%d", line, i)); took > 4*time.Second {
+						t.Errorf("a lookup took %s", took.Round(time.Millisecond))
+					}
+				}
+			})
+		}
+		time.Sleep(500 * time.Millisecond)
+		takeDown()
+		time.Sleep(500 * time.Millisecond)
+		done.Store(true)
+		lines.Wait()
+	}
+}
+
+func requireSplit(t *testing.T) {
+	t.Helper()
+	if splittunnel.Supported() {
+		return
+	}
+	if os.Getenv(requireWintun) != "" {
+		t.Fatalf("windows %s cannot split", windowsBuild())
+	}
+	t.Skip("this Windows cannot split")
 }
 
 func hasDNSPolicy() bool {

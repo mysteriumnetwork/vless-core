@@ -270,8 +270,8 @@ func UnconfigureTun() {
 		// it. The exit route and the DNS policy live outside the adapter and
 		// are not covered by that, so they still have to go.
 		stopWatchLocked()
-		removeNRPT()
 		stopSplitLocked()
+		removeNRPT()
 		removeExitRouteLocked()
 		return
 	}
@@ -285,6 +285,7 @@ func unconfigureLocked(luid winipcfg.LUID) {
 	// The watcher before anything it watches, or it would read this teardown
 	// as the adapter being lost.
 	stopWatchLocked()
+	leaveResolverLocked()
 	// Then the policy. It outlives the adapter, so leaving it in place while
 	// the rest goes would point every lookup on the machine at a resolver
 	// reached through a tunnel that no longer exists.
