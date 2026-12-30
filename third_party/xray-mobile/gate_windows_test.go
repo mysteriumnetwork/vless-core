@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"os"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -258,5 +259,54 @@ func TestTheGateFailsWhenNothingBehindTheAdapterAnswers(t *testing.T) {
 	down = false
 	if err := askThroughAdapter(8 * time.Second); err != nil {
 		t.Fatalf("the connect after a failed one did not come up: %v", err)
+	}
+}
+
+// An app shows "Disconnecting" until the teardown is through, whatever the
+// system sends into the tunnel by then: nothing at all, or connections that
+// open the moment it begins.
+func TestTheTeardownIsBounded(t *testing.T) {
+	// Mostly the time Windows takes to remove an adapter.
+	const limit = 30 * time.Second
+	for round, dialers := range []int{0, 16, 16, 16} {
+		// The wrong password: Xray would let the connections through, and each
+		// would come back into the tunnel by the route that brought it here.
+		bringUp(t, func(real string) string { return real + "x" })
+
+		stop := make(chan struct{})
+		var dialing sync.WaitGroup
+		for range dialers {
+			dialing.Add(1)
+			go func() {
+				defer dialing.Done()
+				for {
+					select {
+					case <-stop:
+						return
+					default:
+					}
+					conn, err := net.DialTimeout("tcp4", "198.51.100.7:443", 200*time.Millisecond)
+					if err == nil {
+						conn.Close()
+					}
+				}
+			}()
+		}
+		time.Sleep(time.Second)
+
+		started := time.Now()
+		done := make(chan struct{})
+		go func() {
+			takeDown()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(limit):
+			t.Fatalf("round %d, %d dialers: the teardown was still running after %s", round, dialers, limit)
+		}
+		t.Logf("round %d, %d dialers: %s", round, dialers, time.Since(started).Round(time.Millisecond))
+		close(stop)
+		dialing.Wait()
 	}
 }

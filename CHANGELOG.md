@@ -5,6 +5,14 @@ Each one names the `xray-v*` core release it pins; Android and Windows track
 that tag directly rather than this version. See **Releases** in the README for
 why there are two namespaces.
 
+## Unreleased
+
+* Android: disconnecting no longer waits for the next packet. After Android had
+  taken the VPN away, with Disconnect in its settings for example, none came
+  any more, and the app stayed on "Disconnecting".
+* Android and Windows: ending the bridge has a limit. A connection that opened
+  at that very moment could hold it up for 127 seconds.
+
 ## 1.4.4 — 2026-12-28
 
 Core `xray-v26.3.27-10` on Apple, `-12` on Windows, `-11` on Android.
