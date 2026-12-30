@@ -3,6 +3,8 @@
 package XRay
 
 import (
+	"runtime"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -33,6 +35,12 @@ func stopBridge(t *testing.T, limit time.Duration) time.Duration {
 		t.Fatalf("the bridge was still stopping after %s", limit)
 	}
 	return time.Since(started)
+}
+
+// someoneIn tells whether any goroutine is in [function].
+func someoneIn(function string) bool {
+	stacks := make([]byte, 1<<20)
+	return strings.Contains(string(stacks[:runtime.Stack(stacks, true)]), "."+function+"(")
 }
 
 // deafDevice has a reader that does not notice when the stack lets go of it.
@@ -93,6 +101,14 @@ func TestTheBridgeStopsWithADeafReader(t *testing.T) {
 				t.Logf("stopped after %s", stopBridge(t, test.limit).Round(time.Millisecond))
 				if Tun2SocksRunning() {
 					t.Fatal("the bridge still counts as running")
+				}
+				// Also after a stack that never ends: each would leave one that wakes
+				// up 50 times a second for as long as the app runs.
+				for tries := 0; someoneIn("endConnections"); tries++ {
+					if tries == 50 {
+						t.Fatal("connections are still being ended after the stop")
+					}
+					time.Sleep(stopStep)
 				}
 			}
 		})

@@ -150,24 +150,31 @@ func StopTun2Socks() {
 	// A packet that was on its way can still open a connection after that. The
 	// stack would wait for its handshake, and gVisor gives up on one after 127
 	// seconds, so whatever is open is ended until the stack is through.
-	ended := make(chan struct{})
-	go func() {
-		for {
-			select {
-			case <-ended:
-				return
-			case <-time.After(stopStep):
-				for _, e := range s.RegisteredEndpoints() {
-					e.Abort()
-				}
-			}
-		}
-	}()
+	stopping := make(chan struct{})
+	go endConnections(s, stopping)
 	// A stack that does not end holds nothing that the next start needs.
 	within(stopLimit, func() {
+		// Not left to the stack: it would hold its lock meanwhile, and whoever
+		// ends the connections would be stuck on it if the reader never ends.
+		dev.Wait()
 		s.Wait()
-		close(ended)
 	})
+	// At the limit too, or it would go on for good beside a stack that never ends.
+	close(stopping)
+}
+
+// endConnections ends what is open in [s], again and again until [stopping] is closed.
+func endConnections(s *stack.Stack, stopping <-chan struct{}) {
+	for {
+		select {
+		case <-stopping:
+			return
+		case <-time.After(stopStep):
+			for _, e := range s.RegisteredEndpoints() {
+				e.Abort()
+			}
+		}
+	}
 }
 
 // within runs [step] and waits for it, but no longer than [limit].
