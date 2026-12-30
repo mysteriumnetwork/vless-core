@@ -58,9 +58,9 @@ func startSplitLocked(luid winipcfg.LUID, cfg TunNetConfig) error {
 	return nil
 }
 
-// splitNames installs the DNS policy ahead of the split, which leaves Windows no
-// other servers to ask. Without the policy it still asks them, and waits 12
-// seconds in each lookup. One that is with them by now has the time to end.
+// splitNames installs the DNS policy ahead of the split, which blocks all other
+// servers a few seconds later. Without the policy Windows still asks them, and
+// waits 12 seconds in each lookup.
 func splitNames(servers []netip.Addr) error {
 	base := nrptBaseKey()
 	if base == nrptPolicyKeyPath {
