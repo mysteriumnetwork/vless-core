@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"maps"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -24,6 +25,7 @@ type fakeEngine struct {
 	starts int
 	stops  int
 	lost   []func(error)
+	split  control.Split
 
 	// One value per Start, sent as it is entered.
 	entered chan struct{}
@@ -39,9 +41,10 @@ func newEngine() *fakeEngine {
 	return &fakeEngine{entered: make(chan struct{}, 8)}
 }
 
-func (e *fakeEngine) Start(ctx context.Context, _ string, onLost func(error)) error {
+func (e *fakeEngine) Start(ctx context.Context, _ string, split control.Split, onLost func(error)) error {
 	e.mu.Lock()
 	e.starts++
+	e.split = split
 	e.lost = append(e.lost, onLost)
 	hold, deaf, err := e.hold, e.deaf, e.err
 	e.mu.Unlock()
@@ -258,6 +261,52 @@ func TestAStartWithoutAConfigNeverReachesTheEngine(t *testing.T) {
 
 	if starts, _ := engine.counts(); starts != 0 {
 		t.Fatalf("engine saw %d starts, want none", starts)
+	}
+}
+
+func TestAStartSaysWhichProgramsTheTunnelIsFor(t *testing.T) {
+	engine := newEngine()
+	s := serve(t, engine)
+
+	for _, c := range []struct {
+		fields wire.Fields
+		want   control.Split
+	}{
+		{wire.Fields{"cmd": "start"}, control.Split{}},
+		{wire.Fields{"cmd": "start-split", "excluded": "C:\\Größe, 100% #1\\*\nD:\\b.exe"}, control.Split{Excluded: []string{`C:\Größe, 100% #1\*`, `D:\b.exe`}}},
+		{wire.Fields{"cmd": "start-split", "included": `C:\a.exe`}, control.Split{Included: []string{`C:\a.exe`}}},
+		// Said of every start: the one before had some.
+		{wire.Fields{"cmd": "start"}, control.Split{}},
+	} {
+		c.fields["config"] = "{}"
+		s.send(c.fields)
+		s.expect(status("connecting"), wire.Fields{"event": "started"}, status("connected"))
+		engine.set(func(e *fakeEngine) {
+			if !reflect.DeepEqual(e.split, c.want) {
+				t.Errorf("got %q, want %q", e.split, c.want)
+			}
+		})
+		s.send(stop)
+		s.expect(status("disconnecting"), status("disconnected"), wire.Fields{"event": "stopped"})
+	}
+}
+
+func TestAStartThatIsUnclearAboutProgramsNeverReachesTheEngine(t *testing.T) {
+	engine := newEngine()
+	s := serve(t, engine)
+
+	for _, fields := range []wire.Fields{
+		{"cmd": "start-split"},
+		{"cmd": "start-split", "excluded": `C:\a.exe`, "included": `C:\b.exe`},
+		{"cmd": "start", "excluded": `C:\a.exe`},
+		{"cmd": "start", "included": `C:\b.exe`},
+	} {
+		fields["config"] = "{}"
+		s.send(fields)
+		s.expect(wire.Fields{"event": "error", "message": "programs go with start-split, either excluded or included"}, status("disconnected"))
+	}
+	if starts, _ := engine.counts(); starts != 0 {
+		t.Errorf("engine saw %d starts, want none", starts)
 	}
 }
 

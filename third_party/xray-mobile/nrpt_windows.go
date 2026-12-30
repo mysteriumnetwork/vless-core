@@ -3,9 +3,12 @@ package XRay
 import (
 	"fmt"
 	"net/netip"
+	"os"
 	"strings"
+	"time"
 	"unsafe"
 
+	"github.com/mysteriumnetwork/wireguard_svc/splittunnel"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
@@ -62,6 +65,8 @@ const (
 // process, so it goes in only once the tunnel is known to carry traffic.
 // Until then lookups go where they went before the connect, which nobody was
 // promised otherwise.
+//
+// A tunnel for included programs has it from [ConfigureTun], and needs no call.
 func ApplyDNSPolicy(servers []netip.Addr) error {
 	netMu.Lock()
 	defer netMu.Unlock()
@@ -119,7 +124,7 @@ func writeNRPTRule(base, rule string, namespaces []string, servers []netip.Addr)
 
 	// Answers cached before the rule was installed were resolved by whoever
 	// the adapter pointed at, and would keep being served from the cache.
-	flushDNSCache()
+	nrptChanged()
 	return nil
 }
 
@@ -186,22 +191,73 @@ func nrptBaseKey() string {
 	return nrptPolicyKeyPath
 }
 
-// removeNRPT drops the rule. Safe to call when none is installed.
-func removeNRPT() {
-	deleteNRPTRule(nrptRuleName)
+// How long the resolver gets for its last answers, see [leaveResolverLocked].
+const lastAnswers = 300 * time.Millisecond
+
+// leaveResolverLocked drops the rule while the tunnel still works, and gives the
+// lookups that its resolver has by then a moment to end. Without an answer each
+// would take 12 seconds to fail.
+func leaveResolverLocked() {
+	if splitMode == splittunnel.Include {
+		// It blocks the servers that Windows asks without the rule.
+		stopSplitLocked()
+	}
+	if removeNRPT() {
+		time.Sleep(lastAnswers)
+	}
 }
 
-func deleteNRPTRule(rule string) {
+// removeNRPT drops the rule and reports whether there was one.
+func removeNRPT() bool {
+	return deleteNRPTRule(nrptRuleName)
+}
+
+func deleteNRPTRule(rule string) bool {
 	// From both tables rather than from whichever one nrptBaseKey picks now:
 	// the Group Policy table can appear or disappear between applying a rule
 	// and dropping it, and the copy left behind would be the one still in
 	// force.
+	found := false
 	for _, base := range []string{nrptLocalKeyPath, nrptPolicyKeyPath} {
-		_ = registry.DeleteKey(registry.LOCAL_MACHINE, base+`\`+rule)
+		if registry.DeleteKey(registry.LOCAL_MACHINE, base+`\`+rule) == nil {
+			found = true
+		}
 	}
 	// Deleting the key is what lifts the policy; the flush drops answers
 	// resolved while it was in force.
+	nrptChanged()
+	return found
+}
+
+// nrptChanged has Windows go by the tables as they are now.
+//
+// It watches them itself, but while names are being looked up it misses a
+// change now and then, and a rule that is gone stays in force. So it is told.
+func nrptChanged() {
+	if err := tellDNSClient(); err != nil {
+		fmt.Fprintf(os.Stderr, "vless_core: windows may keep to the old dns policy: %v\n", err)
+	}
 	flushDNSCache()
+}
+
+func tellDNSClient() error {
+	manager, err := windows.OpenSCManager(nil, nil, windows.SC_MANAGER_CONNECT)
+	if err != nil {
+		return err
+	}
+	defer windows.CloseServiceHandle(manager)
+	name, err := windows.UTF16PtrFromString("Dnscache")
+	if err != nil {
+		return err
+	}
+	// All that Windows grants an administrator for this one.
+	service, err := windows.OpenService(manager, name, windows.SERVICE_PAUSE_CONTINUE)
+	if err != nil {
+		return err
+	}
+	defer windows.CloseServiceHandle(service)
+	var status windows.SERVICE_STATUS
+	return windows.ControlService(service, windows.SERVICE_CONTROL_PARAMCHANGE, &status)
 }
 
 var procDnsFlushResolverCache = windows.NewLazySystemDLL("dnsapi.dll").

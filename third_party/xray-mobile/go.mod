@@ -3,6 +3,7 @@ module github.com/mysteriumnetwork/vless-core/xray-mobile
 go 1.27.3
 
 require (
+	github.com/mysteriumnetwork/wireguard_svc v0.0.0-20261230025947-1f71a8cbd69b
 	github.com/xjasonlyu/tun2socks/v2 v2.7.0
 	github.com/xtls/xray-core v1.260327.0
 	golang.org/x/sys v0.49.0

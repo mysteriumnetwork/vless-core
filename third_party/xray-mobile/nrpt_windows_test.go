@@ -168,6 +168,15 @@ func TestNoServersMeansNoRule(t *testing.T) {
 	}
 }
 
+// Windows grants an administrator few rights over its DNS client. This has to
+// be one of them.
+func TestTheDNSClientCanBeTold(t *testing.T) {
+	requireElevated(t)
+	if err := tellDNSClient(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // Against the DNS client's own table: the path is right, this process may
 // write there, and removal finds what was written.
 func TestARuleInTheRealTableIsRemoved(t *testing.T) {
