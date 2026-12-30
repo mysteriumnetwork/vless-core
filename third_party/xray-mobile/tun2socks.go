@@ -1,4 +1,4 @@
-//go:build android || windows
+//go:build android || windows || linux
 
 // Linked only on the platforms that drive a tun device themselves. Apple uses
 // hev-socks5-tunnel from Tun2SocksKit and must not carry a second, unused
@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/xjasonlyu/tun2socks/v2/core"
 	"github.com/xjasonlyu/tun2socks/v2/core/device"
@@ -115,22 +116,70 @@ func startTun2Socks(open func() (device.Device, error), socksAddr, user, pass st
 	return nil
 }
 
+const (
+	// How long the device's reader gets to end by itself.
+	readerLimit = 100 * time.Millisecond
+	// How long the stack gets to end, and how often the connections that hold
+	// it up are ended meanwhile.
+	stopLimit = 5 * time.Second
+	stopStep  = 20 * time.Millisecond
+)
+
 // StopTun2Socks tears the bridge down and closes the tun device. Safe to call
 // when nothing is running.
 //
-// Device before stack, matching tun2socks's own teardown.
+// Device before stack, matching tun2socks's own teardown. Neither is waited for
+// without a limit: an app shows "Disconnecting" until this returns.
 func StopTun2Socks() {
 	tunMu.Lock()
 	defer tunMu.Unlock()
 
-	if tunDevice != nil {
-		tunDevice.Close()
-		tunDevice = nil
+	if tunStack == nil {
+		return
 	}
-	if tunStack != nil {
-		tunStack.Close()
-		tunStack.Wait()
-		tunStack = nil
+	dev, s := tunDevice, tunStack
+	tunDevice, tunStack = nil, nil
+
+	// The reader first, so that it is not left with a closed descriptor whose
+	// number may belong to something else by then. One that always finds
+	// another packet does not notice, and ends with the device instead.
+	within(readerLimit, func() { dev.Attach(nil) })
+	dev.Close()
+	s.Close()
+
+	// A packet that was on its way can still open a connection after that. The
+	// stack would wait for its handshake, and gVisor gives up on one after 127
+	// seconds, so whatever is open is ended until the stack is through.
+	ended := make(chan struct{})
+	go func() {
+		for {
+			select {
+			case <-ended:
+				return
+			case <-time.After(stopStep):
+				for _, e := range s.RegisteredEndpoints() {
+					e.Abort()
+				}
+			}
+		}
+	}()
+	// A stack that does not end holds nothing that the next start needs.
+	within(stopLimit, func() {
+		s.Wait()
+		close(ended)
+	})
+}
+
+// within runs [step] and waits for it, but no longer than [limit].
+func within(limit time.Duration, step func()) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		step()
+	}()
+	select {
+	case <-done:
+	case <-time.After(limit):
 	}
 }
 

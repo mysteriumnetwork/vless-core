@@ -85,3 +85,16 @@ func TestAttachInstallsTheFilter(t *testing.T) {
 		t.Fatalf("IPv6 passed through the attached dispatcher: %v", inner.delivered)
 	}
 }
+
+// Without this a teardown hangs until the next packet enters the tunnel.
+func TestDetachReachesTheDevice(t *testing.T) {
+	dev := &fakeDevice{}
+	filtered := &ipv4OnlyDevice{Device: dev}
+
+	filtered.Attach(&recordingDispatcher{})
+	filtered.Attach(nil)
+
+	if dev.attached != nil {
+		t.Fatalf("the device was attached to %T instead of told to stop", dev.attached)
+	}
+}

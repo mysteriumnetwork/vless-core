@@ -57,6 +57,13 @@ type ipv4OnlyDevice struct {
 }
 
 func (d *ipv4OnlyDevice) Attach(dispatcher stack.NetworkDispatcher) {
+	if dispatcher == nil {
+		// How the stack tells a device to stop reading. Wrapped, it is not nil
+		// any more: the device reads on, and the teardown waits for whatever
+		// packet next enters the tunnel, which on a quiet phone takes a while.
+		d.Device.Attach(nil)
+		return
+	}
 	d.Device.Attach(&ipv4OnlyDispatcher{NetworkDispatcher: dispatcher})
 }
 
