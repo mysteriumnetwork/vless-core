@@ -252,8 +252,9 @@ connect fails naming an interface that has some, and IPv6 that turns up
 elsewhere later is reported as the tunnel lost. Such a tunnel is not brought
 up where the core cannot register to be told of that.
 
-A tunnel can be for some programs only. `start` takes one of two lists, a path
-per line:
+A tunnel can be for some programs only. `start-split` takes one of two lists, a
+path per line. An older core does not know that command and refuses it, where it
+would take a `start` and leave the lists out without a word.
 
 - `excluded` programs use the normal connection, all others the tunnel.
 - `included` programs use the tunnel, all others the normal connection.

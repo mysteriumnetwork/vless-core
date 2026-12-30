@@ -7,11 +7,13 @@ why there are two namespaces.
 
 ## Unreleased
 
-* Windows: split tunneling. `start` takes the programs that go around the tunnel
-  (`excluded`) or the only ones in it (`included`), one path per line. It needs
-  Windows 11 24H2 or Windows Server 2025, where it works without a driver; on an
-  older Windows such a start fails and says so. With `included` it also fails on
-  a machine whose group policies have a table of rules for names.
+* Windows: split tunneling. The new command `start-split` takes the programs that
+  go around the tunnel (`excluded`) or the only ones in it (`included`), one path
+  per line. An older core does not know it, so it refuses to connect instead of
+  leaving the programs out without a word. It needs Windows 11 24H2 or Windows
+  Server 2025, where it works without a driver; on an older Windows such a start
+  fails and says so. With `included` it also fails on a machine whose group
+  policies have a table of rules for names.
 * Windows: names are found again right after a disconnect. Lookups that the
   tunnel's resolver had not answered by then took 12 seconds to fail, so it now
   gets a moment for them, which makes a disconnect 0.3 seconds longer. And now

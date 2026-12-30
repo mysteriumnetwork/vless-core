@@ -272,13 +272,13 @@ func TestAStartSaysWhichProgramsTheTunnelIsFor(t *testing.T) {
 		fields wire.Fields
 		want   control.Split
 	}{
-		{wire.Fields{}, control.Split{}},
-		{wire.Fields{"excluded": "C:\\Größe, 100% #1\\*\nD:\\b.exe"}, control.Split{Excluded: []string{`C:\Größe, 100% #1\*`, `D:\b.exe`}}},
-		{wire.Fields{"included": `C:\a.exe`}, control.Split{Included: []string{`C:\a.exe`}}},
+		{wire.Fields{"cmd": "start"}, control.Split{}},
+		{wire.Fields{"cmd": "start-split", "excluded": "C:\\Größe, 100% #1\\*\nD:\\b.exe"}, control.Split{Excluded: []string{`C:\Größe, 100% #1\*`, `D:\b.exe`}}},
+		{wire.Fields{"cmd": "start-split", "included": `C:\a.exe`}, control.Split{Included: []string{`C:\a.exe`}}},
 		// Said of every start: the one before had some.
-		{wire.Fields{"excluded": "", "included": ""}, control.Split{}},
+		{wire.Fields{"cmd": "start"}, control.Split{}},
 	} {
-		c.fields["cmd"], c.fields["config"] = "start", "{}"
+		c.fields["config"] = "{}"
 		s.send(c.fields)
 		s.expect(status("connecting"), wire.Fields{"event": "started"}, status("connected"))
 		engine.set(func(e *fakeEngine) {
@@ -289,12 +289,24 @@ func TestAStartSaysWhichProgramsTheTunnelIsFor(t *testing.T) {
 		s.send(stop)
 		s.expect(status("disconnecting"), status("disconnected"), wire.Fields{"event": "stopped"})
 	}
+}
 
-	starts, _ := engine.counts()
-	s.send(wire.Fields{"cmd": "start", "config": "{}", "excluded": `C:\a.exe`, "included": `C:\b.exe`})
-	s.expect(wire.Fields{"event": "error", "message": "programs are either excluded or included"}, status("disconnected"))
-	if again, _ := engine.counts(); again != starts {
-		t.Error("a start with both reached the engine")
+func TestAStartThatIsUnclearAboutProgramsNeverReachesTheEngine(t *testing.T) {
+	engine := newEngine()
+	s := serve(t, engine)
+
+	for _, fields := range []wire.Fields{
+		{"cmd": "start-split"},
+		{"cmd": "start-split", "excluded": `C:\a.exe`, "included": `C:\b.exe`},
+		{"cmd": "start", "excluded": `C:\a.exe`},
+		{"cmd": "start", "included": `C:\b.exe`},
+	} {
+		fields["config"] = "{}"
+		s.send(fields)
+		s.expect(wire.Fields{"event": "error", "message": "programs go with start-split, either excluded or included"}, status("disconnected"))
+	}
+	if starts, _ := engine.counts(); starts != 0 {
+		t.Errorf("engine saw %d starts, want none", starts)
 	}
 }
 

@@ -173,7 +173,7 @@ func (l *loop) read(in io.Reader, queue chan<- request) {
 
 		id := fields["id"]
 		switch fields["cmd"] {
-		case "start":
+		case "start", "start-split":
 			seq++
 			queue <- request{seq: seq, fields: fields}
 
@@ -222,7 +222,7 @@ func (l *loop) cancelStart() {
 func (l *loop) handle(req request) {
 	id := req.fields["id"]
 	switch req.fields["cmd"] {
-	case "start":
+	case "start", "start-split":
 		l.start(req, id)
 	case "stop":
 		l.stop()
@@ -245,9 +245,13 @@ func (l *loop) start(req request, id string) {
 		return
 	}
 
+	// Programs come with a command of their own, which a core from before they
+	// existed refuses. A start it would take, and leave them out without a word.
 	split := Split{Excluded: lines(req.fields["excluded"]), Included: lines(req.fields["included"])}
-	if len(split.Excluded) > 0 && len(split.Included) > 0 {
-		l.reply(id, wire.Fields{"event": "error", "message": "programs are either excluded or included"})
+	some := len(split.Excluded) > 0 || len(split.Included) > 0
+	both := len(split.Excluded) > 0 && len(split.Included) > 0
+	if both || some != (req.fields["cmd"] == "start-split") {
+		l.reply(id, wire.Fields{"event": "error", "message": "programs go with start-split, either excluded or included"})
 		l.emit(wire.Fields{"event": "status", "status": "disconnected"})
 		return
 	}
